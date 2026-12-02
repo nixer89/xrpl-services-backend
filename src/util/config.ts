@@ -8,9 +8,11 @@ export const SEVDESK_TOKEN = process.env.SEVDESK_TOKEN;
 export const IMPORT_SEVDESK = process.env.IMPORT_SEVDESK;
 export const VAT_RATES_KEY = process.env.VAT_RATES_KEY;
 export const SERVER_PORT = process.env.SERVER_PORT || '4001';
-//address the server listens on. The default only accepts connections from this machine (reverse proxy on the same host).
-//Set it to another address (e.g. 0.0.0.0) only if the reverse proxy runs on another host
-export const SERVER_HOST = (process.env.SERVER_HOST || '127.0.0.1').trim();
+//address the server listens on. Not set: 0.0.0.0 (all addresses of this machine, as before).
+//Recommended when the reverse proxy runs on the same host: SERVER_HOST=127.0.0.1, so only this machine can connect.
+//Changing the address needs a full stop and start of all workers of the process manager: a rolling reload does not work,
+//because a new worker can not listen on the new address while an old worker still holds the port (EADDRINUSE)
+export const SERVER_HOST = (process.env.SERVER_HOST || '0.0.0.0').trim();
 
 //database and redis host (used when MONGO_URL / REDIS_URL are not set)
 export const DB_IP = process.env.DB_IP || '127.0.0.1';
@@ -134,7 +136,7 @@ export function validateConfig(): string[] {
         errors.push("RATE_LIMIT_NAMESPACE can only contain letters, numbers and the characters _ : . -");
 
     if(net.isIP(SERVER_HOST) === 0 && SERVER_HOST !== 'localhost')
-        errors.push("SERVER_HOST has to be an ip address (default: 127.0.0.1)");
+        errors.push("SERVER_HOST has to be an ip address (default: 0.0.0.0, recommended behind a reverse proxy on the same host: 127.0.0.1)");
 
     //the values of these two are never printed: they can contain credentials
     if(process.env.MONGO_URL && !/^mongodb(\+srv)?:\/\/[^\s]+$/.test(process.env.MONGO_URL))
@@ -166,7 +168,8 @@ export function configWarnings(): string[] {
         warnings.push("Redis at " + DB_IP + " is used WITHOUT password. Set REDIS_URL or REDIS_PASSWORD");
 
     if(!isLoopbackHost(SERVER_HOST))
-        warnings.push("SERVER_HOST is " + SERVER_HOST + ": the server accepts connections from other machines. Make sure only the reverse proxy can reach port " + SERVER_PORT);
+        warnings.push("SERVER_HOST is " + SERVER_HOST + ": the server accepts connections from other machines. Make sure only the reverse proxy can reach port " + SERVER_PORT
+            + ". Recommended with a reverse proxy on the same host: SERVER_HOST=127.0.0.1 (needs a full stop and start of all workers, not a rolling reload)");
 
     if(ESCROW_SERVICE_ORIGINS.length == 0)
         warnings.push("ESCROW_SERVICE_ORIGINS is empty: no application can register an escrow for the auto release service");
