@@ -101,6 +101,56 @@ export function validateXappRelayBody(body: any): string {
     return null;
 }
 
+export function normalizeIpAddress(ip: any): string {
+    if(typeof ip !== 'string')
+        return '';
+
+    let trimmed:string = ip.trim();
+
+    //IPv4 address of a dual stack socket
+    return trimmed.toLowerCase().startsWith('::ffff:') && net.isIPv4(trimmed.substring(7)) ? trimmed.substring(7) : trimmed;
+}
+
+const loopbackAddresses = new net.BlockList();
+loopbackAddresses.addSubnet('127.0.0.0', 8, 'ipv4');
+loopbackAddresses.addAddress('::1', 'ipv6');
+
+export function isLoopbackAddress(ip: string): boolean {
+    const family = net.isIP(ip);
+
+    return family === 4 ? loopbackAddresses.check(ip, 'ipv4') : (family === 6 ? loopbackAddresses.check(ip, 'ipv6') : false);
+}
+
+//true if the headers which tell the client address ('cf-connecting-ip', 'x-real-ip', 'cf-ipcountry') can be used for a request from this peer:
+//only when the request was sent by the reverse proxy on this host or by one of the configured proxies
+export function isTrustedProxy(peerAddress: any, trustedProxies: string[]): boolean {
+    const peer:string = normalizeIpAddress(peerAddress);
+
+    return peer.length > 0 && (isLoopbackAddress(peer) || (Array.isArray(trustedProxies) && trustedProxies.some(proxy => normalizeIpAddress(proxy) === peer)));
+}
+
+function headerIpAddress(value: any): string {
+    const address:string = normalizeIpAddress(value);
+
+    return net.isIP(address) ? address : null;
+}
+
+//the address of the client of a request. Used as key for the rate limits.
+//From a trusted proxy: 'cf-connecting-ip' if it is a valid address, then 'x-real-ip', then the address of the peer. From everybody else the headers
+//are ignored and the address of the peer is used, so a client which connects directly can not choose its own key.
+export function getClientAddress(peerAddress: any, headers: any, trustedProxies: string[]): string {
+    const peer:string = normalizeIpAddress(peerAddress);
+
+    if(headers && isTrustedProxy(peer, trustedProxies)) {
+        const fromHeader:string = headerIpAddress(headers['cf-connecting-ip']) || headerIpAddress(headers['x-real-ip']);
+
+        if(fromHeader)
+            return fromHeader;
+    }
+
+    return peer.length > 0 ? peer : 'unknown';
+}
+
 const blockedV4 = new net.BlockList();
 blockedV4.addSubnet('0.0.0.0', 8, 'ipv4');
 blockedV4.addSubnet('10.0.0.0', 8, 'ipv4');

@@ -36,6 +36,22 @@ let appIdsForPaymentCheck:string[] = [
                                         "8dee4e57-c128-4803-9494-c23743d97e7e"  // Token Trasher xApp TEST
                                     ];
 
+//rate limit of a route: requests per minute and client address (see keyGenerator in server.ts). Every route with an own limit has an own counter.
+//withHigherLimit: clients from the known address ranges above get three times the limit
+function rateLimitFor(maxPerMinute: number, withHigherLimit?: boolean): any {
+    return {
+        max: withHigherLimit ? (async (req, key) => {
+            for(let i = 0; i < ipRanges.length; i++) {
+                if(typeof key === 'string' && key.startsWith(ipRanges[i]))
+                    return maxPerMinute * 3;
+            }
+
+            return maxPerMinute;
+        }) : maxPerMinute,
+        timeWindow: '1 minute'
+    };
+}
+
 const Redis = require('ioredis')
 const redis = new Redis({
   connectionName: 'xumm-backend',
@@ -57,28 +73,7 @@ export async function registerRoutes(fastify, opts, next) {
         return removePrivateData(payload);
     });
     
-    fastify.post('/api/v1/platform/payload', {
-        config: {
-          rateLimit: {
-            max: async (req, key) => {
-                let higherLimit = false;
-                for(let i = 0; i < ipRanges.length; i++) {
-                    if(key.startsWith(ipRanges[i])) {
-                        higherLimit = true;
-                        break;
-                    }
-                }
-
-                if(higherLimit) {
-                    return 30;    
-                } else {
-                    return 10
-                }
-              },
-            timeWindow: '1 minute'
-          }
-        }
-      }, async (request, reply) => {
+    fastify.post('/api/v1/platform/payload', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_PAYLOAD_CREATE_MAX, true) } }, async (request, reply) => {
         //console.log("post payload headers: " + JSON.stringify(request.headers));
         //console.log("body: " + JSON.stringify(request.body));
         if(!request.body || !request.body.payload || typeof request.body.payload !== 'object')
@@ -123,7 +118,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/platform/payload/:id', async (request, reply) => {
+    fastify.get('/api/v1/platform/payload/:id', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_PAYLOAD_READ_MAX) } }, async (request, reply) => {
         //console.log("request params: " + JSON.stringify(request.params));
         if(!request.params.id) {
             reply.code(400).send('Please provide a payload id. Calls without payload id are not allowed');
@@ -137,7 +132,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/platform/payload/ci/:custom_identifier', async (request, reply) => {
+    fastify.get('/api/v1/platform/payload/ci/:custom_identifier', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_PAYLOAD_READ_MAX) } }, async (request, reply) => {
         //console.log("request params: " + JSON.stringify(request.params));
         if(!request.params.custom_identifier) {
             reply.code(400).send('Please provide a custom_identifier. Calls without custom_identifier are not allowed');
@@ -151,7 +146,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.delete('/api/v1/platform/payload/:id', async (request, reply) => {
+    fastify.delete('/api/v1/platform/payload/:id', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_PAYLOAD_READ_MAX) } }, async (request, reply) => {
         //console.log("request params: " + JSON.stringify(request.params));
         if(!request.params.id) {
             reply.code(400).send('Please provide a payload id. Calls without payload id are not allowed');
@@ -165,7 +160,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/platform/xapp/ott/:token', async (request, reply) => {
+    fastify.get('/api/v1/platform/xapp/ott/:token', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_XAPP_MAX) } }, async (request, reply) => {
         //console.log("request params: " + JSON.stringify(request.params));
         if(!request.params.token) {
             reply.code(400).send('Please provide a token. Calls without token are not allowed');
@@ -179,7 +174,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/platform/xapp/ott/:token/:hash', async (request, reply) => {
+    fastify.get('/api/v1/platform/xapp/ott/:token/:hash', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_XAPP_MAX) } }, async (request, reply) => {
         //console.log("request params: " + JSON.stringify(request.params));
         if(!request.params.token) {
             reply.code(400).send('Please provide a token. Calls without token are not allowed');
@@ -195,28 +190,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.post('/api/v1/platform/xapp/event', {
-        config: {
-          rateLimit: {
-            max: async (req, key) => {
-                let higherLimit = false;
-                for(let i = 0; i < ipRanges.length; i++) {
-                    if(key.startsWith(ipRanges[i])) {
-                        higherLimit = true;
-                        break;
-                    }
-                }
-
-                if(higherLimit) {
-                    return 30;    
-                } else {
-                    return 10
-                }
-              },
-            timeWindow: '1 minute'
-          }
-        }
-      }, async (request, reply) => {
+    fastify.post('/api/v1/platform/xapp/event', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_XAPP_MAX, true) } }, async (request, reply) => {
         //console.log("post xApp event headers: " + JSON.stringify(request.headers));
         //console.log("body: " + JSON.stringify(request.body));
         if(!request.body || typeof request.body.user_token !== 'string' || !request.body.user_token || !request.body.subtitle)
@@ -236,28 +210,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.post('/api/v1/platform/xapp/push',  {
-        config: {
-          rateLimit: {
-            max: async (req, key) => {
-                let higherLimit = false;
-                for(let i = 0; i < ipRanges.length; i++) {
-                    if(key.startsWith(ipRanges[i])) {
-                        higherLimit = true;
-                        break;
-                    }
-                }
-
-                if(higherLimit) {
-                    return 30;    
-                } else {
-                    return 10
-                }
-              },
-            timeWindow: '1 minute'
-          }
-        }
-      }, async (request, reply) => {
+    fastify.post('/api/v1/platform/xapp/push', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_XAPP_MAX, true) } }, async (request, reply) => {
         //console.log("post xApp push headers: " + JSON.stringify(request.headers));
         //console.log("body: " + JSON.stringify(request.body));
         if(!request.body || typeof request.body.user_token !== 'string' || !request.body.user_token || !request.body.subtitle)
@@ -277,28 +230,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/initiate/simplePayment', {
-        config: {
-          rateLimit: {
-            max: async (req, key) => {
-                let higherLimit = false;
-                for(let i = 0; i < ipRanges.length; i++) {
-                    if(key.startsWith(ipRanges[i])) {
-                        higherLimit = true;
-                        break;
-                    }
-                }
-
-                if(higherLimit) {
-                    return 30;    
-                } else {
-                    return 10
-                }
-              },
-            timeWindow: '1 minute'
-          }
-        }
-      }, async (request, reply) => {
+    fastify.get('/api/v1/initiate/simplePayment', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_PAYLOAD_CREATE_MAX, true) } }, async (request, reply) => {
         //console.log("simplePayment headers: " + JSON.stringify(request.headers));
         //console.log("simplePayment request.params: " + JSON.stringify(request.params));
         //console.log("body: " + JSON.stringify(request.body));
@@ -342,28 +274,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/initiate/simplePayment/:deviceType', {
-        config: {
-          rateLimit: {
-            max: async (req, key) => {
-                let higherLimit = false;
-                for(let i = 0; i < ipRanges.length; i++) {
-                    if(key.startsWith(ipRanges[i])) {
-                        higherLimit = true;
-                        break;
-                    }
-                }
-
-                if(higherLimit) {
-                    return 30;    
-                } else {
-                    return 10
-                }
-              },
-            timeWindow: '1 minute'
-          }
-        }
-      }, async (request, reply) => {
+    fastify.get('/api/v1/initiate/simplePayment/:deviceType', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_PAYLOAD_CREATE_MAX, true) } }, async (request, reply) => {
         //console.log("simplePayment/ headers: " + JSON.stringify(request.headers));
         //console.log("simplePayment/ request.params: " + JSON.stringify(request.params));
         //console.log("body: " + JSON.stringify(request.body));
@@ -410,28 +321,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/initiate/simplePaymentRedirect', {
-        config: {
-          rateLimit: {
-            max: async (req, key) => {
-                let higherLimit = false;
-                for(let i = 0; i < ipRanges.length; i++) {
-                    if(key.startsWith(ipRanges[i])) {
-                        higherLimit = true;
-                        break;
-                    }
-                }
-
-                if(higherLimit) {
-                    return 30;    
-                } else {
-                    return 10
-                }
-              },
-            timeWindow: '1 minute'
-          }
-        }
-      }, async (request, reply) => {
+    fastify.get('/api/v1/initiate/simplePaymentRedirect', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_PAYLOAD_CREATE_MAX, true) } }, async (request, reply) => {
         //console.log("simplePayment headers: " + JSON.stringify(request.headers));
         //console.log("simplePayment request.params: " + JSON.stringify(request.params));
         //console.log("body: " + JSON.stringify(request.body));
@@ -481,7 +371,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/check/signinToValidatePayment/:signinPayloadId', async (request, reply) => {
+    fastify.get('/api/v1/check/signinToValidatePayment/:signinPayloadId', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_CHECK_MAX) } }, async (request, reply) => {
         //console.log("headers: " + JSON.stringify(request.headers));
         //console.log("query: " + JSON.stringify(request.query));
         if(!request.params.signinPayloadId) {
@@ -502,7 +392,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/check/payment/:payloadId', async (request, reply) => {
+    fastify.get('/api/v1/check/payment/:payloadId', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_CHECK_MAX) } }, async (request, reply) => {
         //console.log("request params: " + JSON.stringify(request.params));
         if(!request.params.payloadId) {
             reply.code(400).send('Please provide a payload id. Calls without payload id are not allowed');
@@ -526,7 +416,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/check/payment/:frontendUserId/:payloadId', async (request, reply) => {
+    fastify.get('/api/v1/check/payment/:frontendUserId/:payloadId', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_CHECK_MAX) } }, async (request, reply) => {
         //console.log("request params: " + JSON.stringify(request.params));
         if(!request.params.frontendUserId)
             reply.code(400).send('Please provide a frontendUserId. Calls without frontendUserId are not allowed');
@@ -552,7 +442,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/check/payment/referer/:payloadId', async (request, reply) => {
+    fastify.get('/api/v1/check/payment/referer/:payloadId', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_CHECK_MAX) } }, async (request, reply) => {
         //console.log("request params: " + JSON.stringify(request.params));
         if(!request.params.payloadId)
             reply.code(400).send('Please provide a payload id. Calls without payload id are not allowed');
@@ -576,7 +466,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/check/payment/referer/:frontendUserId/:payloadId', async (request, reply) => {
+    fastify.get('/api/v1/check/payment/referer/:frontendUserId/:payloadId', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_CHECK_MAX) } }, async (request, reply) => {
         //console.log("request params: " + JSON.stringify(request.params));
         if(!request.params.frontendUserId)
             reply.code(400).send('Please provide a frontendUserId. Calls without frontendUserId are not allowed');
@@ -608,7 +498,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/check/timed/payment/:payloadId', async (request, reply) => {
+    fastify.get('/api/v1/check/timed/payment/:payloadId', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_CHECK_MAX) } }, async (request, reply) => {
         //console.log("request params: " + JSON.stringify(request.params));
         if(!request.params.payloadId)
             reply.code(400).send('Please provide a payload id. Calls without payload id are not allowed');
@@ -637,7 +527,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/check/timed/payment/:frontendUserId/:payloadId', async (request, reply) => {
+    fastify.get('/api/v1/check/timed/payment/:frontendUserId/:payloadId', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_CHECK_MAX) } }, async (request, reply) => {
         //console.log("request params: " + JSON.stringify(request.params));
         if(!request.params.frontendUserId)
             reply.code(400).send('Please provide a frontendUserId. Calls without frontendUserId are not allowed');
@@ -669,7 +559,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/check/timed/payment/referer/:payloadId', async (request, reply) => {
+    fastify.get('/api/v1/check/timed/payment/referer/:payloadId', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_CHECK_MAX) } }, async (request, reply) => {
         //console.log("request params: " + JSON.stringify(request.params));
         //console.log("request query: " + JSON.stringify(request.query));
         if(!request.params.payloadId)
@@ -700,7 +590,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/check/timed/payment/referer/:frontendUserId/:payloadId', async (request, reply) => {
+    fastify.get('/api/v1/check/timed/payment/referer/:frontendUserId/:payloadId', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_CHECK_MAX) } }, async (request, reply) => {
         //console.log("request params: " + JSON.stringify(request.params));
         //console.log("request query: " + JSON.stringify(request.query));
         if(!request.params.frontendUserId)
@@ -733,7 +623,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/check/signin/:payloadId', async (request, reply) => {
+    fastify.get('/api/v1/check/signin/:payloadId', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_CHECK_MAX) } }, async (request, reply) => {
         //console.log("request params: " + JSON.stringify(request.params));
         if(!request.params.payloadId)
             reply.code(400).send('Please provide a payload id. Calls without payload id are not allowed');
@@ -755,7 +645,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/check/signin/:frontendUserId/:payloadId', async (request, reply) => {
+    fastify.get('/api/v1/check/signin/:frontendUserId/:payloadId', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_CHECK_MAX) } }, async (request, reply) => {
         //console.log("request params: " + JSON.stringify(request.params));
         if(!request.params.frontendUserId)
             reply.code(400).send('Please provide a frontendUserId. Calls without frontendUserId are not allowed');
@@ -779,7 +669,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/check/signin/referer/:frontendUserId/:payloadId', async (request, reply) => {
+    fastify.get('/api/v1/check/signin/referer/:frontendUserId/:payloadId', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_CHECK_MAX) } }, async (request, reply) => {
         //console.log("request params: " + JSON.stringify(request.params));
         if(!request.params.frontendUserId)
             reply.code(400).send('Please provide a frontendUserId. Calls without frontendUserId are not allowed');
@@ -827,7 +717,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/xrpl/validatetx/:payloadId', async (request, reply) => {
+    fastify.get('/api/v1/xrpl/validatetx/:payloadId', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_CHECK_MAX) } }, async (request, reply) => {
         //console.log("request params: " + JSON.stringify(request.params));
         if(!request.params.payloadId) {
             reply.code(400).send('Please provide a payload id. Calls without payload id are not allowed');
@@ -854,7 +744,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/escrow/validatepayment/:payloadId', async (request, reply) => {
+    fastify.get('/api/v1/escrow/validatepayment/:payloadId', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_CHECK_MAX) } }, async (request, reply) => {
         //console.log("request params: " + JSON.stringify(request.params));
         if(!request.params.payloadId) {
             reply.code(400).send('Please provide a payload id. Calls without payload id are not allowed');
@@ -885,7 +775,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/escrow/signinToDeleteEscrow/:payloadId', async (request, reply) => {
+    fastify.get('/api/v1/escrow/signinToDeleteEscrow/:payloadId', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_CHECK_MAX) } }, async (request, reply) => {
         //console.log("request params: " + JSON.stringify(request.params));
         if(!request.params.payloadId)
             reply.code(400).send('Please provide a payload id. Calls without payload id are not allowed');
@@ -914,7 +804,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.post('/api/v1/escrows', async (request, reply) => {
+    fastify.post('/api/v1/escrows', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_CHECK_MAX) } }, async (request, reply) => {
         //console.log("body params escrow: " + JSON.stringify(request.body));
         if(!request.body || !request.body.account) {
             reply.code(400).send('Please provide an XRPL account as body param. Calls without account are not allowed');
@@ -929,7 +819,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.post('/api/v1/sevdesk/hasTransaction', async (request, reply) => {
+    fastify.post('/api/v1/sevdesk/hasTransaction', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_SEVDESK_MAX) } }, async (request, reply) => {
         //console.log("body params escrow: " + JSON.stringify(request.body));
         if(!request.body || !request.body.token || !request.body.txid || typeof request.body.txid !== 'string') {
             reply.code(400).send('Not all parameters set. Request blocked.');
@@ -953,7 +843,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.post('/api/v1/sevdesk/getKnownTransactions', async (request, reply) => {
+    fastify.post('/api/v1/sevdesk/getKnownTransactions', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_SEVDESK_MAX) } }, async (request, reply) => {
         //console.log("body params escrow: " + JSON.stringify(request.body));
         if(!request.body || !request.body.token || !request.body.from || !request.body.to) {
             reply.code(400).send('Not all parameters set. Request blocked.');
@@ -990,7 +880,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/statistics/escrows/nextRelease', async (request, reply) => {
+    fastify.get('/api/v1/statistics/escrows/nextRelease', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_CHECK_MAX) } }, async (request, reply) => {
         
         try {
             return await special.getEscrowNextOrLastRelease(true);
@@ -1000,7 +890,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/statistics/escrows/lastRelease', async (request, reply) => {
+    fastify.get('/api/v1/statistics/escrows/lastRelease', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_CHECK_MAX) } }, async (request, reply) => {
         
         try {
             return await special.getEscrowNextOrLastRelease(false);
@@ -1010,7 +900,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/statistics/escrows/currentCount', async (request, reply) => {
+    fastify.get('/api/v1/statistics/escrows/currentCount', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_CHECK_MAX) } }, async (request, reply) => {
         
         try {
             return await special.getEscrowCurrentCount();              
@@ -1020,28 +910,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/trustlines/hot/d', {
-        config: {
-          rateLimit: {
-            max: async (req, key) => {
-                let higherLimit = false;
-                for(let i = 0; i < ipRanges.length; i++) {
-                    if(key.startsWith(ipRanges[i])) {
-                        higherLimit = true;
-                        break;
-                    }
-                }
-
-                if(higherLimit) {
-                    return 30;    
-                } else {
-                    return 10
-                }
-              },
-            timeWindow: '1 minute'
-          }
-        }
-      }, async (request, reply) => {
+    fastify.get('/api/v1/trustlines/hot/d', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_TRUSTLINES_MAX, true) } }, async (request, reply) => {
         
         try {
             return [];
@@ -1056,28 +925,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/trustlines/hot/w', {
-        config: {
-          rateLimit: {
-            max: async (req, key) => {
-                let higherLimit = false;
-                for(let i = 0; i < ipRanges.length; i++) {
-                    if(key.startsWith(ipRanges[i])) {
-                        higherLimit = true;
-                        break;
-                    }
-                }
-
-                if(higherLimit) {
-                    return 30;    
-                } else {
-                    return 10
-                }
-              },
-            timeWindow: '1 minute'
-          }
-        }
-      }, async (request, reply) => {
+    fastify.get('/api/v1/trustlines/hot/w', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_TRUSTLINES_MAX, true) } }, async (request, reply) => {
         
         try {
             return [];
@@ -1092,28 +940,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/trustlines/hot/m', {
-        config: {
-          rateLimit: {
-            max: async (req, key) => {
-                let higherLimit = false;
-                for(let i = 0; i < ipRanges.length; i++) {
-                    if(key.startsWith(ipRanges[i])) {
-                        higherLimit = true;
-                        break;
-                    }
-                }
-
-                if(higherLimit) {
-                    return 30;    
-                } else {
-                    return 10
-                }
-              },
-            timeWindow: '1 minute'
-          }
-        }
-      }, async (request, reply) => {
+    fastify.get('/api/v1/trustlines/hot/m', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_TRUSTLINES_MAX, true) } }, async (request, reply) => {
         
         try {
             return [];
@@ -1145,14 +972,7 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.post('/api/tools/unlchecker', {
-        config: {
-          rateLimit: {
-            max: 10,
-            timeWindow: '1 minute'
-          }
-        }
-      }, async (request, reply) => {
+    fastify.post('/api/tools/unlchecker', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_UNLCHECKER_MAX) } }, async (request, reply) => {
         //console.log("request params: " + JSON.stringify(request.params));
         try {
             if(request?.body?.url) {
@@ -1170,11 +990,11 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.post('/api/v1/webhook', async (request, reply) => {
+    fastify.post('/api/v1/webhook', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_WEBHOOK_MAX) } }, async (request, reply) => {
         return processWebhookCall(request, reply);
     });
 
-    fastify.post('/api/v1/webhook/*', async (request, reply) => {
+    fastify.post('/api/v1/webhook/*', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_WEBHOOK_MAX) } }, async (request, reply) => {
         return processWebhookCall(request, reply);
     });
 

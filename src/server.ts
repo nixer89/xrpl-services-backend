@@ -5,10 +5,12 @@ import * as config from './util/config';
 import * as scheduler from 'node-schedule';
 import * as fs from 'fs';
 import pino from 'pino';
-import { isOriginAllowed, safeEqual } from './util/security';
+import { isOriginAllowed, safeEqual, getClientAddress } from './util/security';
 import { alertLog, clean } from './util/logging';
 
 require('log-timestamp');
+
+const rateLimit = require('@fastify/rate-limit');
 
 const Redis = require('ioredis')
 const redis = new Redis({
@@ -16,8 +18,24 @@ const redis = new Redis({
   host: process.env.DB_IP || '127.0.0.1',
   port: 6379,
   connectTimeout: 500,
-  maxRetriesPerRequest: 1
+  maxRetriesPerRequest: 1,
+  //this connection is only used for the rate limits of all routes: a command fails right away while redis is not connected, so requests do not wait for it
+  enableOfflineQueue: false
 })
+
+//rate limits are not applied while redis is not available (skipOnError). That must not go unnoticed: one ALERT line per minute
+let lastRedisAlert:number = 0;
+redis.on('error', (err) => {
+  if(Date.now() - lastRedisAlert > 60000) {
+    lastRedisAlert = Date.now();
+    alertLog("redis is not available, rate limits are NOT applied: " + clean(err));
+  }
+});
+
+//the address of the client. Headers are only used when the request comes from a trusted reverse proxy (see util/security.ts)
+function getClientIp(req: any): string {
+  return getClientAddress(req && req.socket ? req.socket.remoteAddress : null, req ? req.headers : null, config.TRUSTED_PROXIES);
+}
 
 let mongo = new DB.DB();
 let xummBackend:Xumm.Xumm = new Xumm.Xumm();
@@ -86,26 +104,24 @@ const start = async () => {
     console.log("adding some security headers");
     await fastify.register(require('@fastify/helmet'));
 
-    await fastify.register(require('@fastify/rate-limit'), {
-      global: false,
+    //every route is limited: RATE_LIMIT_GLOBAL_MAX is shared by all routes without an own limit, the more expensive routes have an own (lower) limit (see api.ts).
+    //The counters are stored in redis under a name space of this application (the redis server is shared with other applications which have the same route names).
+    await fastify.register(rateLimit, {
+      global: true,
+      max: config.RATE_LIMIT_GLOBAL_MAX,
+      timeWindow: '1 minute',
       redis: redis,
+      nameSpace: config.RATE_LIMIT_NAMESPACE,
       skipOnError: true,
-      keyGenerator: function(req) {
-        return req.headers['x-real-ip'] // nginx
-        || req.headers['x-client-ip'] // apache
-        || req.headers['x-forwarded-for'] // use this only if you trust the header
-        || req.ip // fallback to default
-      }
+      //IPv6 clients are counted per /64 network
+      keyGenerator: (req) => rateLimit.normalizeIP(getClientIp(req))
     });
 
     await fastify.setErrorHandler(function (error, req, reply) {
       //the status code of an error is set on the reply after this handler has run, so the error has to be checked too
       if (reply.statusCode === 429 || (error && error.statusCode === 429)) {
 
-        let ip = req.headers['x-real-ip'] // nginx
-              || req.headers['x-client-ip'] // apache
-              || req.headers['x-forwarded-for'] // use this only if you trust the header
-              || req.ip // fallback to default
+        let ip = getClientIp(req);
 
         console.log("RATE LIMIT HIT BY: " + clean(ip, 100));
         logRateLimitAlert(req, ip);

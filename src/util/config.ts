@@ -1,3 +1,5 @@
+import * as net from 'net';
+
 export const XUMM_API_URL = process.env.XUMM_API_URL || 'https://xumm.app/api/v1/platform/';
 export const BITHOMP_API_TOKEN = process.env.BITHOMP_API_TOKEN;
 export const TRANSACTION_EXECUTOR_API = process.env.TRANSACTION_EXECUTOR_API;
@@ -27,6 +29,39 @@ export const ESCROW_SERVICE_PRICE_DROPS = (process.env.ESCROW_SERVICE_PRICE_DROP
 //Before this is switched on: a frontend which uses these checks for payments to other accounts has to use 'xrpl/validatetx' instead.
 export const ENFORCE_CONFIGURED_PAYMENT_DESTINATION = process.env.ENFORCE_CONFIGURED_PAYMENT_DESTINATION === "true";
 
+//addresses (comma separated) of reverse proxies which are allowed to tell the client address via 'cf-connecting-ip' / 'x-real-ip'. Loopback is always trusted
+export const TRUSTED_PROXIES = splitList(process.env.TRUSTED_PROXIES);
+
+//rate limits: requests per minute and client address. All routes without an own limit share RATE_LIMIT_GLOBAL_MAX, every route with an own limit has an own counter
+export const RATE_LIMIT_NAMESPACE = process.env.RATE_LIMIT_NAMESPACE || 'xrpl-services-backend-rl-';
+export const RATE_LIMIT_GLOBAL_MAX = rateLimitSetting('RATE_LIMIT_GLOBAL_MAX', 1200);
+//payload creation ('platform/payload', 'initiate/simplePayment*'). Three times this value for the known address ranges in api.ts
+export const RATE_LIMIT_PAYLOAD_CREATE_MAX = rateLimitSetting('RATE_LIMIT_PAYLOAD_CREATE_MAX', 30);
+//payload read / cancel by id
+export const RATE_LIMIT_PAYLOAD_READ_MAX = rateLimitSetting('RATE_LIMIT_PAYLOAD_READ_MAX', 300);
+//'check/*', 'xrpl/validatetx', 'escrow/*', 'escrows', 'statistics/escrows/*'
+export const RATE_LIMIT_CHECK_MAX = rateLimitSetting('RATE_LIMIT_CHECK_MAX', 300);
+//'platform/xapp/*'. Three times this value for the known address ranges on 'xapp/event' and 'xapp/push'
+export const RATE_LIMIT_XAPP_MAX = rateLimitSetting('RATE_LIMIT_XAPP_MAX', 30);
+export const RATE_LIMIT_SEVDESK_MAX = rateLimitSetting('RATE_LIMIT_SEVDESK_MAX', 300);
+export const RATE_LIMIT_UNLCHECKER_MAX = rateLimitSetting('RATE_LIMIT_UNLCHECKER_MAX', 10);
+export const RATE_LIMIT_TRUSTLINES_MAX = rateLimitSetting('RATE_LIMIT_TRUSTLINES_MAX', 30);
+//webhooks are sent by the servers of Xumm (and forwarded between the backends), so many of them come from the same address
+export const RATE_LIMIT_WEBHOOK_MAX = rateLimitSetting('RATE_LIMIT_WEBHOOK_MAX', 6000);
+
+function rateLimitSetting(name: string, fallback: number): number {
+    let value:string = process.env[name];
+
+    if(value == null || value.trim().length == 0)
+        return fallback;
+
+    //an invalid value is reported by validateConfig()
+    return /^[1-9][0-9]{0,8}$/.test(value.trim()) ? parseInt(value.trim(), 10) : fallback;
+}
+
+const RATE_LIMIT_SETTINGS:string[] = ['RATE_LIMIT_GLOBAL_MAX', 'RATE_LIMIT_PAYLOAD_CREATE_MAX', 'RATE_LIMIT_PAYLOAD_READ_MAX', 'RATE_LIMIT_CHECK_MAX', 'RATE_LIMIT_XAPP_MAX',
+                                      'RATE_LIMIT_SEVDESK_MAX', 'RATE_LIMIT_UNLCHECKER_MAX', 'RATE_LIMIT_TRUSTLINES_MAX', 'RATE_LIMIT_WEBHOOK_MAX'];
+
 function splitList(value: string): string[] {
     if(!value || typeof value !== 'string')
         return [];
@@ -53,6 +88,21 @@ export function validateConfig(): string[] {
 
     if(!/^[1-9][0-9]*$/.test(ESCROW_SERVICE_PRICE_DROPS))
         errors.push("ESCROW_SERVICE_PRICE_DROPS has to be a positive whole number of drops");
+
+    for(let i = 0; i < TRUSTED_PROXIES.length; i++) {
+        if(net.isIP(TRUSTED_PROXIES[i]) === 0)
+            errors.push("TRUSTED_PROXIES: '" + TRUSTED_PROXIES[i] + "' is not an ip address");
+    }
+
+    for(let i = 0; i < RATE_LIMIT_SETTINGS.length; i++) {
+        let value:string = process.env[RATE_LIMIT_SETTINGS[i]];
+
+        if(value != null && value.trim().length > 0 && !/^[1-9][0-9]{0,8}$/.test(value.trim()))
+            errors.push(RATE_LIMIT_SETTINGS[i] + " has to be a positive whole number (requests per minute)");
+    }
+
+    if(!/^[A-Za-z0-9_:.-]{1,64}$/.test(RATE_LIMIT_NAMESPACE))
+        errors.push("RATE_LIMIT_NAMESPACE can only contain letters, numbers and the characters _ : . -");
 
     //the key is sent as a http header, so only visible ASCII characters can be used
     if(EXECUTOR_API_KEY && !/^[\x21-\x7e]+$/.test(EXECUTOR_API_KEY))
