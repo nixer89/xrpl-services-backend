@@ -53,6 +53,17 @@ function rateLimitFor(maxPerMinute: number, withHigherLimit?: boolean): any {
     };
 }
 
+//the page (referer) a payment check is made for: the query parameter 'referer' on the routes which have it, otherwise the Referer header.
+//Without query string. Only used when ENFORCE_CONFIGURED_PAYMENT_DESTINATION is set (see special.validatePaymentOnLedger)
+function getRefererOfCheck(request: any, withQueryParameter: boolean): string {
+    let referer:any = (withQueryParameter && request.query && request.query.referer) ? request.query.referer : (request.headers ? request.headers.referer : null);
+
+    if(typeof referer !== 'string' || referer.length == 0)
+        return undefined;
+
+    return referer.includes('?') ? referer.substring(0, referer.indexOf('?')) : referer;
+}
+
 //REDIS_URL or DB_IP (+ REDIS_PASSWORD), see util/redisClient
 const redis = createRedisClient({
   connectionName: 'xumm-backend',
@@ -400,7 +411,7 @@ export async function registerRoutes(fastify, opts, next) {
                 let payloadInfo:XummTypes.XummGetPayloadResponse = await xummBackend.getPayloadInfoByOrigin(request.headers.origin, request.params.payloadId, "check_payment_payloadid_endpoint");
 
                 if(payloadInfo && special.successfullPaymentPayloadValidation(payloadInfo)) {
-                    let validation = await special.validatePaymentOnLedger(payloadInfo);
+                    let validation = await special.validatePaymentOnLedger(payloadInfo, request.headers.origin, getRefererOfCheck(request, false));
                     
                     return validation;
                 }
@@ -426,7 +437,7 @@ export async function registerRoutes(fastify, opts, next) {
                 let payloadInfo:XummTypes.XummGetPayloadResponse = await special.getPayloadInfoForFrontendId(request.headers.origin, request.params, 'payment');
 
                 if(payloadInfo && special.successfullPaymentPayloadValidation(payloadInfo)) {
-                    let validation = await special.validatePaymentOnLedger(payloadInfo);
+                    let validation = await special.validatePaymentOnLedger(payloadInfo, request.headers.origin, getRefererOfCheck(request, false));
 
                     return validation;
                 }
@@ -450,7 +461,7 @@ export async function registerRoutes(fastify, opts, next) {
                 let payloadInfo:XummTypes.XummGetPayloadResponse = await xummBackend.getPayloadInfoByOrigin(request.headers.origin, request.params.payloadId, "check_payment_referer__endpoint");
 
                 if(payloadInfo && special.successfullPaymentPayloadValidation(payloadInfo)) {
-                    let validation = await special.validatePaymentOnLedger(payloadInfo);
+                    let validation = await special.validatePaymentOnLedger(payloadInfo, request.headers.origin, getRefererOfCheck(request, true));
 
                     return validation;
                 }
@@ -482,7 +493,7 @@ export async function registerRoutes(fastify, opts, next) {
                 let payloadInfo:XummTypes.XummGetPayloadResponse = await special.getPayloadInfoForFrontendId(request.headers.origin, request.params, 'payment', refererURL);
 
                 if(payloadInfo && special.successfullPaymentPayloadValidation(payloadInfo)) {
-                    let validation = await special.validatePaymentOnLedger(payloadInfo);
+                    let validation = await special.validatePaymentOnLedger(payloadInfo, request.headers.origin, getRefererOfCheck(request, true));
 
                     return validation;
                 }

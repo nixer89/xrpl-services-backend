@@ -7,7 +7,7 @@ import { XummTypes } from 'xumm-sdk';
 import { TransactionValidation, EscrowRegistration } from './util/types';
 import { Client, ConnectionError } from 'xrpl'
 import { isValidEscrowReference, getValueForReferer } from './util/security';
-import { EscrowReference, EscrowRegistrationDeps, EscrowRegistrationResult, matchesConfiguredPayment, isEscrowServicePayment, registerPaidEscrow } from './util/escrowService';
+import { EscrowReference, EscrowRegistrationDeps, EscrowRegistrationResult, matchesConfiguredPayment, matchesConfiguredPaymentForReferer, isEscrowServicePayment, registerPaidEscrow } from './util/escrowService';
 import { alertLog, clean } from './util/logging';
 import { matchesExpectedTransaction, getLedgerErrorCode } from './util/ledgerTransaction';
 import { LedgerNodePool, LedgerLookup } from './util/ledgerNodes';
@@ -142,7 +142,7 @@ export class Special {
                 let validationTime:number = getValueForReferer(originProperties.payloadValidationTimeframe, referer, origin) || 0;
 
                 if(validationTime == -1 || (transactionDate && transactionDate.setTime(transactionDate.getTime()+validationTime) > Date.now())) {
-                    return this.validatePaymentOnLedger(payloadInfo);
+                    return this.validatePaymentOnLedger(payloadInfo, origin, referer);
                 } else {
                     return { success: false, payloadExpired : true, testnet: false, account: payloadInfo.response.account};
                 }
@@ -178,14 +178,15 @@ export class Special {
 
     //used by the payment checks ('check/payment*', 'check/timed/payment*', 'check/signinToValidatePayment').
     //With ENFORCE_CONFIGURED_PAYMENT_DESTINATION a payment is only confirmed if it matches the server side configuration of the application:
-    //one of the configured destination accounts (if there are any) and one of the configured fix amounts (if there are any).
-    //Without it (default) the transaction is compared with the values of its own payload, as before.
-    async validatePaymentOnLedger(payloadInfo: XummTypes.XummGetPayloadResponse): Promise<TransactionValidation> {
+    //one of the configured destination accounts (if there are any) and a configured fix amount (if there are any): the amount which is configured
+    //for the referer of the check or, if the check has no referer or no amount is configured for it, one of the amounts of the application.
+    //Without the setting (default) the transaction is compared with the values of its own payload, as before.
+    async validatePaymentOnLedger(payloadInfo: XummTypes.XummGetPayloadResponse, origin?: string, referer?: string): Promise<TransactionValidation> {
         if(config.ENFORCE_CONFIGURED_PAYMENT_DESTINATION) {
             let matchesConfiguration:boolean = false;
 
             try {
-                matchesConfiguration = matchesConfiguredPayment(payloadInfo.payload.request_json, await this.db.getOriginProperties(payloadInfo.application.uuidv4), false);
+                matchesConfiguration = matchesConfiguredPaymentForReferer(payloadInfo.payload.request_json, await this.db.getOriginProperties(payloadInfo.application.uuidv4), referer, origin);
             } catch(err) {
                 console.log("ERROR validatePaymentOnLedger");
                 console.log(err);
