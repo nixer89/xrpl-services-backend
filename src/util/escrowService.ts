@@ -1,3 +1,5 @@
+import { getValueForReferer } from './security';
+
 //rules for the escrow auto release service. No database / network access in here: everything from outside is passed in
 
 export interface EscrowReference {
@@ -19,6 +21,13 @@ function ownValues(map: any): any[] {
     return map && typeof map === 'object' && !Array.isArray(map) ? Object.keys(map).map(key => map[key]) : [];
 }
 
+//compares a configured amount (drops, or an object with currency, issuer and value) with the Amount of a payment request
+function isSameAmount(configured: any, requestAmount: any): boolean {
+    return (configured && typeof configured === 'object')
+        ? (requestAmount && typeof requestAmount === 'object' && configured.currency === requestAmount.currency && configured.issuer === requestAmount.issuer && String(configured.value) === String(requestAmount.value))
+        : (configured != null && typeof requestAmount === 'string' && String(configured) === requestAmount);
+}
+
 //checks a payment request (request_json of a payload) against the destination accounts / fix amounts which are configured on the server for the application.
 //failClosed = true: an application without configured destination or without configured amount never matches.
 //failClosed = false: only the configured parts are checked.
@@ -37,12 +46,28 @@ export function matchesConfiguredPayment(request: any, originProperties: any, fa
             && (!(destination.tag && Number.isInteger(destination.tag)) || Number(request.DestinationTag) === destination.tag)))
         return false;
 
-    if(amounts.length > 0 && !amounts.some(amount => (amount && typeof amount === 'object')
-            ? (request.Amount && typeof request.Amount === 'object' && amount.currency === request.Amount.currency && amount.issuer === request.Amount.issuer && String(amount.value) === String(request.Amount.value))
-            : (amount != null && typeof request.Amount === 'string' && String(amount) === request.Amount)))
+    if(amounts.length > 0 && !amounts.some(amount => isSameAmount(amount, request.Amount)))
         return false;
 
     return true;
+}
+
+//matchesConfiguredPayment (failClosed = false) for a check which is made for a page (referer) of the application.
+//If an amount is configured for that referer, the payment has to have exactly that amount, not just any amount of the application. The amount is looked up
+//like when a payload is created: full referer, then '<origin>/*', then '*'. Without a referer, or if no amount is configured for it, nothing more is checked.
+export function matchesConfiguredPaymentForReferer(request: any, originProperties: any, referer: any, origin: any): boolean {
+    if(!matchesConfiguredPayment(request, originProperties, false))
+        return false;
+
+    if(typeof referer !== 'string' || referer.length == 0)
+        return true;
+
+    const expectedAmount:any = getValueForReferer(originProperties ? originProperties.fixAmount : null, referer, origin);
+
+    if(expectedAmount == null)
+        return true;
+
+    return isSameAmount(expectedAmount, request.Amount);
 }
 
 //the fee payment for the auto release service: created by one of the applications which offer the service, a Payment of exactly the service price (native currency, in drops)
