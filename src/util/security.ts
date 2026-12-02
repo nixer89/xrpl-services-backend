@@ -138,6 +138,24 @@ function headerIpAddress(value: any): string {
 //the address of the client of a request. Used as key for the rate limits.
 //From a trusted proxy: 'cf-connecting-ip' if it is a valid address, then 'x-real-ip', then the address of the peer. From everybody else the headers
 //are ignored and the address of the peer is used, so a client which connects directly can not choose its own key.
+//a two character country code as it is sent by the reverse proxy ('cf-ipcountry': ISO 3166-1 alpha-2, 'XX' = unknown, 'T1' = Tor). Everything else: null
+export function parseCountryCode(value: any): string {
+    if(typeof value !== 'string')
+        return null;
+
+    const code:string = value.trim().toUpperCase();
+
+    return /^[A-Z][A-Z0-9]$/.test(code) ? code : null;
+}
+
+//the country of the client, taken from the 'cf-ipcountry' header. Only used when the request comes from a trusted reverse proxy, null otherwise
+export function getClientCountry(peerAddress: any, headers: any, trustedProxies: string[]): string {
+    if(!headers || !isTrustedProxy(peerAddress, trustedProxies))
+        return null;
+
+    return parseCountryCode(headers['cf-ipcountry']);
+}
+
 export function getClientAddress(peerAddress: any, headers: any, trustedProxies: string[]): string {
     const peer:string = normalizeIpAddress(peerAddress);
 
