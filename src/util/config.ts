@@ -8,6 +8,15 @@ export const SEVDESK_TOKEN = process.env.SEVDESK_TOKEN;
 export const IMPORT_SEVDESK = process.env.IMPORT_SEVDESK;
 export const VAT_RATES_KEY = process.env.VAT_RATES_KEY;
 export const SERVER_PORT = process.env.SERVER_PORT || '4001';
+
+//database and redis host (used when MONGO_URL / REDIS_URL are not set)
+export const DB_IP = process.env.DB_IP || '127.0.0.1';
+//full MongoDB connection string (e.g. mongodb://user:password@host:27017/?authSource=admin&tls=true). Wins over DB_IP.
+//Not set: 'mongodb://<DB_IP>:27017'
+export const MONGO_URL = process.env.MONGO_URL || ('mongodb://' + DB_IP + ':27017');
+//redis: REDIS_URL (redis:// or rediss://, incl. password) wins over DB_IP + REDIS_PASSWORD. Nothing set: DB_IP, port 6379, no password
+export const REDIS_URL = process.env.REDIS_URL;
+export const REDIS_PASSWORD = process.env.REDIS_PASSWORD;
 //origin whose Xumm app is used for the startup ping (must exist in the AllowedOrigins collection)
 export const PING_ORIGIN = process.env.PING_ORIGIN || 'http://localhost:4200';
 export const FASTIFY_LOG_FILE = process.env.FASTIFY_LOG_FILE || '/home/ubuntu/fastify-logs/fastify.log';
@@ -69,6 +78,10 @@ function splitList(value: string): string[] {
     return value.split(',').map(entry => entry.trim()).filter(entry => entry.length > 0);
 }
 
+function isLoopbackHost(hostname: string): boolean {
+    return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname === '::1';
+}
+
 function isOrigin(value: string): boolean {
     try {
         return new URL(value).origin === value;
@@ -104,6 +117,13 @@ export function validateConfig(): string[] {
     if(!/^[A-Za-z0-9_:.-]{1,64}$/.test(RATE_LIMIT_NAMESPACE))
         errors.push("RATE_LIMIT_NAMESPACE can only contain letters, numbers and the characters _ : . -");
 
+    //the values of these two are never printed: they can contain credentials
+    if(process.env.MONGO_URL && !/^mongodb(\+srv)?:\/\/[^\s]+$/.test(process.env.MONGO_URL))
+        errors.push("MONGO_URL has to be a MongoDB connection string (mongodb://... or mongodb+srv://...)");
+
+    if(REDIS_URL && !/^rediss?:\/\/[^\s]+$/.test(REDIS_URL))
+        errors.push("REDIS_URL has to be a redis url (redis://... or rediss://...)");
+
     //the key is sent as a http header, so only visible ASCII characters can be used
     if(EXECUTOR_API_KEY && !/^[\x21-\x7e]+$/.test(EXECUTOR_API_KEY))
         errors.push("EXECUTOR_API_KEY contains characters which can not be sent in a http header (use visible ASCII characters without spaces)");
@@ -119,6 +139,12 @@ export function configWarnings(): string[] {
         warnings.push("EXECUTOR_API_KEY is not set: calls to the transaction executor are sent WITHOUT the 'x-executor-key' header. Set it to the same value as on the executor");
     else if(EXECUTOR_API_KEY.length < 32)
         warnings.push("EXECUTOR_API_KEY is shorter than 32 characters: the transaction executor only accepts keys with at least 32 characters");
+
+    if(!process.env.MONGO_URL && !isLoopbackHost(DB_IP))
+        warnings.push("MongoDB at " + DB_IP + " is used WITHOUT credentials and WITHOUT tls. Set MONGO_URL with credentials (mongodb://user:password@host:27017/?authSource=admin&tls=true)");
+
+    if(!REDIS_URL && !REDIS_PASSWORD && !isLoopbackHost(DB_IP))
+        warnings.push("Redis at " + DB_IP + " is used WITHOUT password. Set REDIS_URL or REDIS_PASSWORD");
 
     if(ESCROW_SERVICE_ORIGINS.length == 0)
         warnings.push("ESCROW_SERVICE_ORIGINS is empty: no application can register an escrow for the auto release service");

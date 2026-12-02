@@ -7,16 +7,15 @@ import * as fs from 'fs';
 import pino from 'pino';
 import { isOriginAllowed, safeEqual, getClientAddress } from './util/security';
 import { alertLog, clean } from './util/logging';
+import { createRedisClient } from './util/redisClient';
 
 require('log-timestamp');
 
 const rateLimit = require('@fastify/rate-limit');
 
-const Redis = require('ioredis')
-const redis = new Redis({
+//REDIS_URL or DB_IP (+ REDIS_PASSWORD), see util/redisClient
+const redis = createRedisClient({
   connectionName: 'xumm-backend',
-  host: process.env.DB_IP || '127.0.0.1',
-  port: 6379,
   connectTimeout: 500,
   maxRetriesPerRequest: 1,
   //this connection is only used for the rate limits of all routes: a command fails right away while redis is not connected, so requests do not wait for it

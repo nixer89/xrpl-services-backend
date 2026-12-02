@@ -2,11 +2,11 @@ import { MongoClient, Collection } from 'mongodb';
 import { AllowedOrigins, ApplicationApiKeys, UserIdCollection, FrontendIdPayloadCollection, XummIdPayloadCollection, XrplAccountPayloadCollection, StatisticsCollection, TrustSetCollection, TransactionSevdeskCollection, EscrowPaymentCollection } from './util/types';
 
 import { getOwnValue } from './util/security';
+import * as config from './util/config';
 
 require('log-timestamp');
 
 export class DB {
-    dbIp = process.env.DB_IP || "127.0.0.1"
 
     allowedOriginsCollection:Collection<AllowedOrigins> = null;
     applicationApiKeysCollection:Collection<ApplicationApiKeys> = null;
@@ -680,7 +680,8 @@ export class DB {
         try {
             console.log("[DB]: connecting to mongo db with collection: " + collectionName +" and an schema");
             //useNewUrlParser / useUnifiedTopology were removed in mongodb driver v4 (both behaviours are now always on)
-            let connection:MongoClient = await MongoClient.connect('mongodb://'+this.dbIp+':27017');
+            //MONGO_URL when set, 'mongodb://<DB_IP>:27017' otherwise (see util/config). The connection string is never logged: it can contain credentials
+            let connection:MongoClient = await MongoClient.connect(config.MONGO_URL);
             connection.on('error', ()=>{console.log("[DB]: Connection to MongoDB could NOT be established")});
         
             if(connection) {
