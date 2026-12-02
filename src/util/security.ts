@@ -280,6 +280,55 @@ function parsePublicHttpsUrl(input: any): URL {
 }
 
 //fetches JSON from a caller supplied URL without allowing access to internal addresses (XSV-01)
+const UNL_TEXT_FIELDS:string[] = ['public_key', 'manifest', 'blob', 'signature'];
+const UNL_BLOB_FIELDS:string[] = ['blob', 'signature', 'manifest'];
+const UNL_MAX_BLOBS = 100;
+
+//returns only the fields of a UNL (validator list, version 1 and 2) with the expected types: public_key, manifest, blob, signature, version
+//and blobs_v2 with blob, signature and manifest. Everything else of the loaded document is dropped
+export function pickUnlFields(data: any): any {
+    let unl:any = {};
+
+    if(!data || typeof data !== 'object' || Array.isArray(data))
+        return unl;
+
+    for(let i = 0; i < UNL_TEXT_FIELDS.length; i++) {
+        let value:any = getOwnValue(data, UNL_TEXT_FIELDS[i]);
+
+        if(typeof value === 'string')
+            unl[UNL_TEXT_FIELDS[i]] = value;
+    }
+
+    let version:any = getOwnValue(data, 'version');
+
+    if(typeof version === 'number' && Number.isInteger(version))
+        unl.version = version;
+
+    let blobs:any = getOwnValue(data, 'blobs_v2');
+
+    if(Array.isArray(blobs)) {
+        unl.blobs_v2 = [];
+
+        for(let i = 0; i < blobs.length && unl.blobs_v2.length < UNL_MAX_BLOBS; i++) {
+            if(!blobs[i] || typeof blobs[i] !== 'object' || Array.isArray(blobs[i]))
+                continue;
+
+            let entry:any = {};
+
+            for(let j = 0; j < UNL_BLOB_FIELDS.length; j++) {
+                let value:any = getOwnValue(blobs[i], UNL_BLOB_FIELDS[j]);
+
+                if(typeof value === 'string')
+                    entry[UNL_BLOB_FIELDS[j]] = value;
+            }
+
+            unl.blobs_v2.push(entry);
+        }
+    }
+
+    return unl;
+}
+
 export async function fetchPublicHttpsJson(input: any, timeoutMs: number = 5000, maxBytes: number = 1024*1024): Promise<any> {
     let current:any = input;
 
