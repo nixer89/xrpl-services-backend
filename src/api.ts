@@ -1256,8 +1256,8 @@ async function handleEscrowPayment(payloadInfo: XummTypes.XummGetPayloadResponse
 
             let details:string = registration.message + " Reason: " + clean(registration.reason) + " Payload: " + clean(payloadInfo.meta.uuid) + " Account: " + clean(payloadInfo.response.account);
 
-            if(registration.reason === "payment_mismatch") {
-                //not a fee payment of the service
+            if(registration.reason === "payment_mismatch" || registration.reason === "payment_already_used") {
+                //not a fee payment of the service, or a payment whose escrow was registered before (webhook delivered again)
                 console.log("ERROR handleEscrowPayment: " + details);
                 return;
             }

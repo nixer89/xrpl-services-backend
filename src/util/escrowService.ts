@@ -14,7 +14,9 @@ export interface EscrowPaymentClaim {
     txid: string,
     account: string,
     sequence: number,
-    testnet: boolean
+    testnet: boolean,
+    //set when the escrow of this payment was registered with the executor
+    registered?: any
 }
 
 function ownValues(map: any): any[] {
@@ -130,7 +132,7 @@ export interface EscrowRegistrationDeps {
     sleep(ms: number): Promise<void>
 }
 
-export type EscrowRegistrationStatus = 'registered' | 'already_registered' | 'payment_used' | 'escrow_invalid' | 'store_failed' | 'busy';
+export type EscrowRegistrationStatus = 'registered' | 'already_registered' | 'payment_used' | 'payment_already_used' | 'escrow_invalid' | 'store_failed' | 'busy';
 
 export interface EscrowRegistrationResult {
     status: EscrowRegistrationStatus,
@@ -144,6 +146,7 @@ export const ESCROW_LOCK_ATTEMPTS = 20;
 //registers the escrow of a validated fee payment with the transaction executor.
 // - one payment registers one escrow: the payment (network + txid) is bound to the escrow in the database before anything is registered
 // - the same payment for the same escrow can be handled any number of times (webhook and frontend handle the same payload)
+// - a payment whose escrow was registered and is not known to the executor any more does not register it a second time
 // - the release time comes from the ledger object
 //Errors of the database, the ledger or the executor are thrown: nothing is assumed in that case and the caller can try again.
 export async function registerPaidEscrow(deps: EscrowRegistrationDeps, params: {network: string, txid: string, escrow: EscrowReference, info?: any}): Promise<EscrowRegistrationResult> {
@@ -163,6 +166,11 @@ export async function registerPaidEscrow(deps: EscrowRegistrationDeps, params: {
         //handled before (other process, webhook, repeated call of the frontend)
         if(await deps.escrowExists(escrow))
             return {status: 'already_registered'};
+
+        //the escrow of this payment was registered before and the executor does not have it any more (it was released, or the user removed it):
+        //one payment registers an escrow once, it is not added again
+        if(existingClaim.registered)
+            return {status: 'payment_already_used'};
     }
 
     const check = evaluateEscrowLedgerEntry(await deps.lookupEscrow(escrow), escrow.account);
