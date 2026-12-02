@@ -953,19 +953,20 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/resetCache/:token', async (request, reply) => {
-        //console.log("request params: " + JSON.stringify(request.params));
+    //resets the cached configuration (applications, origins, api keys) of this process.
+    //The token (RESET_CACHE_TOKEN) is sent in the header 'x-reset-token' of a POST, so it is not part of the url (urls are written to access logs)
+    fastify.post('/api/resetCache', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_RESET_MAX) } }, async (request, reply) => {
         try {
-            if(safeEqual(config.RESET_CACHE_TOKEN, request.params.token)) {
+            if(safeEqual(config.RESET_CACHE_TOKEN, request.headers['x-reset-token'])) {
                 await db.resetCache();
                 await xummBackend.resetDBCache();
                 await special.resetDBCache();
 
                 return {success: true }
             } else
-                return {success: false }
+                return reply.code(403).send({success: false });
         } catch(err) {
-            console.log("ERROR '/api/resetCache/:token': " + JSON.stringify(err));
+            console.log("ERROR '/api/resetCache': " + JSON.stringify(err));
             return { success : false, error: true, message: 'Something went wrong. Please check your request'};
         }
     });

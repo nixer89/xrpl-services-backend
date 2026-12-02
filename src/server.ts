@@ -191,11 +191,16 @@ const start = async () => {
       
       await fastify.addHook('onRequest', (request, reply, done) => {
         request['start'] = Date.now();
+
+        //path without query string
+        const requestPath:string = request.raw.url.split('?')[0];
+
         if(request.raw.url != '/' &&
             !request.raw.url.startsWith('/docs/') &&
             !request.raw.url.startsWith('/docs') &&
-            !request.raw.url.startsWith('/api/resetCache/') &&
-            !request.raw.url.startsWith('/api/resetOrigins/') &&
+            //the reset routes are called by the operator (no browser, no origin). They are protected by the token in the header 'x-reset-token'
+            requestPath !== '/api/resetCache' &&
+            requestPath !== '/api/resetOrigins' &&
             !request.raw.url.startsWith('/api/v1/webhook/') &&
             !(request.raw.url === '/api/v1/webhook') &&
             !request.raw.url.startsWith('/api/v1/sevdesk/getKnownTransactions') &&
@@ -226,17 +231,17 @@ const start = async () => {
         return payload;
       })
 
-      await fastify.get('/api/resetOrigins/:token', async (request, reply) => {
-        //console.log("request params: " + JSON.stringify(request.params));
+      //reloads the allowed origins of this process. The token (RESET_CACHE_TOKEN) is sent in the header 'x-reset-token' of a POST (not in the url)
+      await fastify.post('/api/resetOrigins', { config: { rateLimit: { max: config.RATE_LIMIT_RESET_MAX, timeWindow: '1 minute' } } }, async (request, reply) => {
         try {
-            if(safeEqual(config.RESET_CACHE_TOKEN, request.params.token)) {
+            if(safeEqual(config.RESET_CACHE_TOKEN, request.headers['x-reset-token'])) {
                 mongo.resetCache();
                 xummBackend.resetDBCache();
                 allowedOrigins = await mongo.getAllowedOriginsAsArray();
 
                 return {success: true }
             } else
-                return {success: false }
+                return reply.code(403).send({success: false });
         } catch(err) {
             console.log(JSON.stringify(err));
             return { success : false, error: true, message: 'Something went wrong. Please check your request'};
