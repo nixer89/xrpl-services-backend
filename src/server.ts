@@ -260,7 +260,7 @@ const start = async () => {
         console.log("finished declaring routes");
 
         try {
-          await fastify.listen({ port: Number(config.SERVER_PORT), host: '0.0.0.0' });
+          await fastify.listen({ port: Number(config.SERVER_PORT), host: config.SERVER_HOST });
 
           console.log("http://localhost:"+config.SERVER_PORT);
 
