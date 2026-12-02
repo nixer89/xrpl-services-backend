@@ -1,5 +1,5 @@
 import { MongoClient, Collection } from 'mongodb';
-import { AllowedOrigins, ApplicationApiKeys, UserIdCollection, FrontendIdPayloadCollection, XummIdPayloadCollection, XrplAccountPayloadCollection, StatisticsCollection, TrustSetCollection, TransactionSevdeskCollection } from './util/types';
+import { AllowedOrigins, ApplicationApiKeys, UserIdCollection, FrontendIdPayloadCollection, XummIdPayloadCollection, XrplAccountPayloadCollection, StatisticsCollection, TrustSetCollection, TransactionSevdeskCollection, EscrowPaymentCollection } from './util/types';
 
 require('log-timestamp');
 
@@ -16,6 +16,9 @@ export class DB {
     statisticsCollection:Collection<StatisticsCollection> = null;
     trustsetCollection:Collection<TrustSetCollection> = null;
     transactionSevdeskCollection:Collection<TransactionSevdeskCollection> = null;
+    escrowPaymentCollection:Collection<EscrowPaymentCollection> = null;
+
+    private escrowPaymentIndex:Promise<any> = null;
 
     allowedOriginCache:AllowedOrigins[] = null;
     applicationApiKeysCache:ApplicationApiKeys[] = null;
@@ -33,6 +36,7 @@ export class DB {
         this.statisticsCollection = await this.getNewDbModel("StatisticsCollection");
         this.trustsetCollection = await this.getNewDbModel("TrustSetCollection");
         this.transactionSevdeskCollection = await this.getNewDbModel("TransactionSevdeskCollection");
+        this.escrowPaymentCollection = await this.getNewDbModel("EscrowPaymentCollection");
         
         return Promise.resolve();
     }
@@ -589,6 +593,73 @@ export class DB {
         }
     }
 
+    //escrow auto release: one fee payment is bound to one escrow. Different from most other methods in here, these do NOT swallow errors:
+    //the caller must not go on when the database could not be asked.
+
+    //the unique index is what makes the claim atomic, so it is made sure that it exists before the first claim (no-op if it is there already)
+    private ensureEscrowPaymentIndex(): Promise<any> {
+        if(!this.escrowPaymentIndex) {
+            let creation:Promise<any> = this.escrowPaymentCollection.createIndex({network: 1, txid: 1}, {unique: true});
+            this.escrowPaymentIndex = creation;
+
+            //a failed attempt is not kept: the next call tries again
+            creation.catch(() => {
+                if(this.escrowPaymentIndex === creation)
+                    this.escrowPaymentIndex = null;
+            });
+        }
+
+        return this.escrowPaymentIndex;
+    }
+
+    async getEscrowPayment(network: string, txid: string): Promise<EscrowPaymentCollection> {
+        return this.escrowPaymentCollection.findOne({network: network, txid: txid});
+    }
+
+    //stores the escrow for a payment if the payment has none yet. Returns the stored document: the new one, or the one which was there before
+    async claimEscrowPayment(network: string, txid: string, escrow: {account: string, sequence: number, testnet: boolean}, info: any): Promise<EscrowPaymentCollection> {
+        await this.ensureEscrowPaymentIndex();
+
+        try {
+            await this.escrowPaymentCollection.updateOne({network: network, txid: txid}, {
+                $setOnInsert: {
+                    account: escrow.account,
+                    sequence: escrow.sequence,
+                    testnet: escrow.testnet,
+                    payloadId: info && typeof info.payloadId === 'string' ? info.payloadId : null,
+                    applicationId: info && typeof info.applicationId === 'string' ? info.applicationId : null,
+                    created: new Date()
+                }
+            }, {upsert: true});
+        } catch(err) {
+            //duplicate key: another process stored the claim for this payment at the same moment. Everything else is an error
+            if(!err || err.code !== 11000)
+                throw err;
+        }
+
+        return this.escrowPaymentCollection.findOne({network: network, txid: txid});
+    }
+
+    //only one caller at a time registers the escrow of a payment with the executor. The lock runs out by itself
+    async lockEscrowPayment(network: string, txid: string, lockMs: number): Promise<boolean> {
+        let now:Date = new Date();
+
+        let result = await this.escrowPaymentCollection.updateOne({network: network, txid: txid, $or: [{lockedUntil: {$exists: false}}, {lockedUntil: null}, {lockedUntil: {$lt: now}}]}, {
+            $set: { lockedUntil: new Date(now.getTime() + lockMs) }
+        });
+
+        return result != null && result.modifiedCount === 1;
+    }
+
+    async unlockEscrowPayment(network: string, txid: string, registered: boolean): Promise<void> {
+        let update:any = { $unset: { lockedUntil: "" } };
+
+        if(registered)
+            update.$set = { registered: new Date() };
+
+        await this.escrowPaymentCollection.updateOne({network: network, txid: txid}, update);
+    }
+
     async cleanupTrustlineCollection(): Promise<void> {
         //console.log("[DB]: getTempInfo: " + JSON.stringify(anyFilter));
         try {
@@ -613,8 +684,15 @@ export class DB {
             if(connection) {
                 let existingCollections:Collection<any>[] = await connection.db('XummBackend').collections();
                 //create collection if not exists
-                if(existingCollections.filter(collection => collection.collectionName === collectionName).length == 0)
-                    await connection.db('XummBackend').createCollection(collectionName);
+                if(existingCollections.filter(collection => collection.collectionName === collectionName).length == 0) {
+                    try {
+                        await connection.db('XummBackend').createCollection(collectionName);
+                    } catch(err) {
+                        //another process created the collection at the same moment (code 48 = NamespaceExists)
+                        if(!err || err.code !== 48)
+                            throw err;
+                    }
+                }
 
                 return connection.db('XummBackend').collection(collectionName);
             }
@@ -735,6 +813,10 @@ export class DB {
 
             if(!(await this.transactionSevdeskCollection.indexExists("date_-1")))
                 await this.transactionSevdeskCollection.createIndex({date: -1});
+
+            //escrowPaymentCollection
+            if(!(await this.escrowPaymentCollection.indexExists("network_1_txid_1")))
+                await this.escrowPaymentCollection.createIndex({network: 1, txid: 1}, {unique: true});
 
         } catch(err) {
             console.log("ERR creating indexes");

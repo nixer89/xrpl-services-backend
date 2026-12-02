@@ -97,6 +97,12 @@ const start = async () => {
       allowedOrigins = await mongo.getAllowedOriginsAsArray();
 
       console.log("setting allowed origins: " + allowedOrigins);
+
+      //escrow auto release service: every configured origin has to belong to an application
+      for(let i = 0; i < config.ESCROW_SERVICE_ORIGINS.length; i++) {
+        if(!(await mongo.getAppIdForOrigin(config.ESCROW_SERVICE_ORIGINS[i])))
+          console.log("CONFIG WARNING: ESCROW_SERVICE_ORIGINS: no application found in AllowedOrigins for origin " + config.ESCROW_SERVICE_ORIGINS[i]);
+      }
       await fastify.register(require('@fastify/cors'), {
         origin: (origin, cb) => {
 

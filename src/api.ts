@@ -5,11 +5,12 @@ import * as Special from './special';
 import * as config from './util/config';
 import { XummTypes } from 'xumm-sdk';
 import DeviceDetector = require("device-detector-js");
-import { AllowedOrigins, GenericBackendPostRequestOptions, TransactionValidation } from './util/types';
+import { AllowedOrigins, EscrowRegistration, GenericBackendPostRequestOptions, TransactionValidation } from './util/types';
 import { XummGetPayloadResponse } from 'xumm-sdk/dist/src/types';
 import * as crypto from 'crypto';
 import * as net from 'net';
 import { safeEqual, fetchPublicHttpsJson, RequestNotAllowedError } from './util/security';
+import { clean } from './util/logging';
 
 require('log-timestamp');
 
@@ -858,49 +859,14 @@ export async function registerRoutes(fastify, opts, next) {
                 //console.log("escrow/validatepayment PAYLOAD: " + JSON.stringify(payloadInfo));
 
                 if(payloadInfo && special.successfullPaymentPayloadValidation(payloadInfo)) {
-                    //security: the payment has to match the destination account / amount configured on the server (client options can not change that)
-                    if(!(await special.isPaymentToConfiguredDestination(payloadInfo)))
-                        return {success : false, testnet: false, account: payloadInfo.response.account, error: true, message: "Your payment does not match the required destination account or amount. Auto Release could not be enabled!" }
+                    //checks the payment (application, price, destination account, ledger) and the escrow (ledger) and registers the escrow exactly once.
+                    //the webhook handles the same payload, so this has the same result no matter how often it is called
+                    let registration:EscrowRegistration = await special.registerEscrowForPayment(payloadInfo);
 
-                    let txResult:TransactionValidation = await special.validateTransactionOnLedger(payloadInfo);
-
-                    //console.log("escrow/validatepayment TXRESULT: " + JSON.stringify(txResult));
-
-                    if(txResult) {
-                        if(payloadInfo.custom_meta && payloadInfo.custom_meta.blob) {
-                            txResult.account = payloadInfo.response.account;
-                            let escrow:any = payloadInfo.custom_meta.blob;
-
-                            //console.log("escrow/validatepayment ESCROW: " + JSON.stringify(escrow));
-
-                            if(escrow && txResult.success && txResult.account == escrow.account && ((txResult.testnet == escrow.testnet) || (escrow.testnet && !txResult.testnet))) {
-                                //insert escrow
-                                let escrowsExists:any = await special.escrowExists(escrow);
-
-                                //console.log("escrowsExists: " + JSON.stringify(escrowsExists));
-
-                                if(escrowsExists && escrowsExists.success)
-                                    return txResult;
-                                else {
-                                    //try to add again maybe?
-                                    let addEscrow:any = await special.addEscrow(escrow);
-
-                                    //console.log("Add escrow: " + JSON.stringify(addEscrow));
-
-                                    if(addEscrow && addEscrow.success)
-                                        return txResult;
-                                    else
-                                        return {success : false, testnet: txResult.testnet, account: payloadInfo.response.account, error: true, message: "Escrow could not be stored. Please contact the website owner!" }
-                                }
-                            } else {
-                                return {success : false, testnet: txResult.testnet, account: payloadInfo.response.account, error: true, message: "The escrow account does not equal the payment account or you submitted the transaction on a different network (Main/Test)." }
-                            }
-                        } else {
-                            return {success : false, testnet: txResult.testnet, account: payloadInfo.response.account, error: true, message: "The transaction could not be matched to an escrow. Please contact the website owner if you think that is wrong!" }
-                        }
-                    } else {
-                        return {success : false, testnet: false, account: payloadInfo.response.account, error: true, message: "Your transaction could not be verified!" }
-                    }
+                    if(registration.success)
+                        return registration.txResult;
+                    else
+                        return {success : false, testnet: registration.testnet, account: payloadInfo.response.account, error: true, message: registration.message }
                 }
                 
                 //we didn't go into the success:true -> so return false :)
@@ -1428,42 +1394,13 @@ async function handleEscrowPayment(payloadInfo: XummTypes.XummGetPayloadResponse
     try {
 
         if(payloadInfo && special.successfullPaymentPayloadValidation(payloadInfo)) {
-            //security: the payment has to match the destination account / amount configured on the server (client options can not change that)
-            if(!(await special.isPaymentToConfiguredDestination(payloadInfo))) {
-                console.log("ERROR handleEscrowPayment: payment does not match the configured destination account or amount. Payload: " + payloadInfo.meta.uuid);
-                return;
-            }
+            //same checks and same registration as in '/api/v1/escrow/validatepayment/:payloadId'
+            let registration:EscrowRegistration = await special.registerEscrowForPayment(payloadInfo);
 
-            let txResult:TransactionValidation = await special.validateTransactionOnLedger(payloadInfo);
-
-            //console.log("escrow/validatepayment TXRESULT: " + JSON.stringify(txResult));
-
-            if(txResult) {
-                if(payloadInfo.custom_meta && payloadInfo.custom_meta.blob) {
-                    txResult.account = payloadInfo.response.account;
-                    let escrow:any = payloadInfo.custom_meta.blob;
-
-                    //console.log("escrow/validatepayment ESCROW: " + JSON.stringify(escrow));
-
-                    if(escrow && txResult.success && txResult.account == escrow.account && ((txResult.testnet == escrow.testnet) || (escrow.testnet && !txResult.testnet))) {
-                        //insert escrow
-                        let addEscrow:any = await special.addEscrow(escrow);
-
-                        //console.log("Add escrow: " + JSON.stringify(addEscrow));
-
-                        if(addEscrow && addEscrow.success)
-                            console.log("Escrow stored!");
-                        else
-                            console.log("ERROR handleEscrowPayment: Escrow could not be stored. Please contact the website owner!");
-                    } else {
-                        console.log("ERROR handleEscrowPayment: The escrow account does not equal the payment account or you submitted the transaction on a different network (Main/Test).");
-                    }
-                } else {
-                    console.log("ERROR handleEscrowPayment: The transaction could not be matched to an escrow. Please contact the website owner if you think that is wrong!")
-                }
-            } else {
-                console.log("ERROR handleEscrowPayment: Transaction could not be verified!");
-            }
+            if(registration.success)
+                console.log("Escrow stored!");
+            else
+                console.log("ERROR handleEscrowPayment: " + registration.message + " Reason: " + clean(registration.reason) + " Payload: " + clean(payloadInfo.meta.uuid));
         }
     } catch(err) {
         console.log("ERROR handleEscrowPayment: " + JSON.stringify(err));

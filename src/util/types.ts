@@ -29,6 +29,17 @@ export interface TransactionValidation {
     originalPayload?: XummTypes.XummGetPayloadResponse
 }
 
+//result of the registration of an escrow for the auto release service
+export interface EscrowRegistration {
+    success: boolean,
+    //false: the result is final for this payload. true: trying again later can succeed
+    retryable: boolean,
+    testnet: boolean,
+    reason: string,
+    message?: string,
+    txResult?: TransactionValidation
+}
+
 export interface AllowedOrigins {
     origin: string,
     applicationId: string,
@@ -102,4 +113,18 @@ export interface TransactionSevdeskCollection {
     amount_xrp: number,
     amount_eur: number,
     date: Date
+}
+
+//binds the fee payment of the escrow auto release service to the escrow it was made for (one payment = one escrow)
+export interface EscrowPaymentCollection {
+    network: string,
+    txid: string,
+    account: string,
+    sequence: number,
+    testnet: boolean,
+    payloadId?: string,
+    applicationId?: string,
+    created: Date,
+    lockedUntil?: Date,
+    registered?: Date
 }
