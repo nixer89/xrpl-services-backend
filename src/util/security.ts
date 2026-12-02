@@ -66,6 +66,15 @@ export function isOriginAllowed(origin: any, allowedOrigins: string[]): boolean 
     return false;
 }
 
+//true for a HEAD request to the API. The API has no HEAD routes of its own: the framework would answer HEAD with the handler of the GET route
+//and count it separately from GET. routeUrl is the pattern of the route which was matched (undefined if there is none), requestPath the path as it was sent
+export function isHeadRequestToApi(method: any, routeUrl: any, requestPath: any): boolean {
+    if(typeof method !== 'string' || method.toUpperCase() !== 'HEAD')
+        return false;
+
+    return (typeof routeUrl === 'string' && routeUrl.startsWith('/api/')) || (typeof requestPath === 'string' && requestPath.startsWith('/api/'));
+}
+
 //escrow data taken from the (client supplied) custom_meta.blob of a payload (XSV-05, XSV-29)
 export function isValidEscrowReference(escrow: any): boolean {
     return escrow != null && typeof escrow === 'object'
