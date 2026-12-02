@@ -25,3 +25,16 @@ export function clean(value: any, maxLength?: number): string {
 export function alertLog(message: string): void {
     console.log("ALERT: " + clean(message, 1500));
 }
+
+//a short code for an error, for log lines where the message of the error must not be written
+//(the message of a failed request contains the requested url, which can come from a client)
+export function errorCode(err: any): string {
+    let code:any = err ? (err.code || err.type || err.name) : null;
+
+    if(typeof code !== 'string' && typeof code !== 'number')
+        return "unknown";
+
+    code = String(code).replace(/[^A-Za-z0-9_.-]/g, '_');
+
+    return code.length > 0 ? code.substring(0, 40) : "unknown";
+}
