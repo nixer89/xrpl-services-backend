@@ -3,7 +3,7 @@ import * as config from './util/config';
 import * as DB from './db';
 import { XummTypes } from 'xumm-sdk';
 import { GenericBackendPostRequestOptions, AllowedOrigins } from './util/types';
-import { getValueForReferer } from './util/security';
+import { getValueForReferer, getClientAddress, getClientCountry } from './util/security';
 import { clean, errorCode, redactedLog } from './util/logging';
 
 require('log-timestamp');
@@ -133,34 +133,12 @@ export class Xumm {
 
                 //console.log("request headers: " + JSON.stringify(req.headers));
 
-                let ip:string = null;
+                //address and country of the payer. The headers 'cf-connecting-ip' / 'x-real-ip' / 'cf-ipcountry' are only used when the request
+                //comes from a trusted reverse proxy (loopback or TRUSTED_PROXIES, see util/security.ts). From any other sender the socket address counts and there is no country
+                let peerAddress:string = req.socket ? req.socket.remoteAddress : (req.raw && req.raw.socket ? req.raw.socket.remoteAddress : req.ip);
 
-                if(req.headers['cf-connecting-ip']) {
-                    ip = req.headers['cf-connecting-ip'];
-                } else {
-                    ip = req.headers['x-real-ip'] // nginx
-                        || req.headers['x-client-ip'] // apache
-                        || req.headers['x-forwarded-for'] // use this only if you trust the header
-                        || req.ip // fallback to default
-
-                    //console.log("original ip: " + ip);
-    
-                    let cleanedIp = ip.split(",");
-                    if(cleanedIp && cleanedIp.length > 0 && cleanedIp[0] != null) {
-                        ip = cleanedIp[0].trim();
-                    }
-    
-                    //console.log("cleaned ip: " + ip);
-                }
-
-                //console.log("cleaned ip: " + ip);
-                
-                let countryCode:string = null;
-
-                if(req.headers['cf-ipcountry']) {
-                    countryCode = req.headers['cf-ipcountry'];
-                }
-                
+                let ip:string = getClientAddress(peerAddress, req.headers, config.TRUSTED_PROXIES);
+                let countryCode:string = getClientCountry(peerAddress, req.headers, config.TRUSTED_PROXIES);
 
                 if(!payload.custom_meta)
                     payload.custom_meta = {};
@@ -170,8 +148,11 @@ export class Xumm {
 
                 payload.custom_meta.blob.ip = ip;
 
+                //the country is never taken from the client
                 if(countryCode)
                     payload.custom_meta.blob.countryCode = countryCode;
+                else
+                    delete payload.custom_meta.blob.countryCode;
             }
             
         } catch(err) {

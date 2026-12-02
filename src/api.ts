@@ -8,8 +8,7 @@ import DeviceDetector = require("device-detector-js");
 import { AllowedOrigins, EscrowRegistration, GenericBackendPostRequestOptions, TransactionValidation } from './util/types';
 import { XummGetPayloadResponse } from 'xumm-sdk/dist/src/types';
 import * as crypto from 'crypto';
-import * as net from 'net';
-import { safeEqual, fetchPublicHttpsJson, RequestNotAllowedError, getOwnValue, validateXappRelayBody } from './util/security';
+import { safeEqual, fetchPublicHttpsJson, RequestNotAllowedError, getOwnValue, validateXappRelayBody, parseCountryCode } from './util/security';
 import { alertLog, clean, errorCode, redactedLog } from './util/logging';
 import { createRedisClient } from './util/redisClient';
 
@@ -1281,7 +1280,8 @@ async function handlePaymentToSevdesk(payloadInfo: XummGetPayloadResponse) {
     try {
         //payment went through!
         let ip:any = payloadInfo.custom_meta.blob.ip;
-        let countryCode:any = payloadInfo?.custom_meta?.blob?.countryCode;
+        //two character code which was set by the backend when the payload was created (see xumm.ts)
+        let countryCode:any = parseCountryCode(payloadInfo?.custom_meta?.blob?.countryCode);
         let date = new Date();
         let account:string = payloadInfo.response.account;
         let txhash:string = payloadInfo.response.txid;
@@ -1336,18 +1336,6 @@ async function handlePaymentToSevdesk(payloadInfo: XummGetPayloadResponse) {
 
             let eurAmount = exchangeResponse[0];
             let exchangeRate = exchangeResponse[1];
-
-            if(!countryCode && typeof ip === 'string' && net.isIP(ip)) {
-                //console.log("RESOLVING COUNTRY CODE BECAUSE IT WAS NOT GIVEN FOR IP: " + ip);
-                let countryCodeResponse = await fetch.default("http://ip-api.com/json/"+encodeURIComponent(ip), {timeout: 10000});
-                
-                if(countryCodeResponse && countryCodeResponse.ok) {
-                    let jsonResponse = await countryCodeResponse.json();
-
-                    if(jsonResponse && jsonResponse.status === "success" && jsonResponse.countryCode )
-                        countryCode = jsonResponse.countryCode;
-                }
-            }
 
             if(!countryCode) {
                 //no country code? handle as german customer!
@@ -1447,7 +1435,7 @@ async function sendToSevDesk(date: Date, hash: string, ip: string, xrp: number, 
     let accountingType:number = 26;
     let dateString = date.toLocaleDateString("de");
 
-    //Cloudflare / ip-api deliver the ISO code "GR" for Greece, the tax table uses the EU code "EL"
+    //Cloudflare delivers the ISO code "GR" for Greece, the tax table uses the EU code "EL"
     let euCountryCode:string = countryCode === 'GR' ? 'EL' : countryCode;
 
     //check if we are EU rate
