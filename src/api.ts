@@ -8,7 +8,7 @@ import DeviceDetector = require("device-detector-js");
 import { AllowedOrigins, EscrowRegistration, GenericBackendPostRequestOptions, TransactionValidation } from './util/types';
 import { XummGetPayloadResponse } from 'xumm-sdk/dist/src/types';
 import * as crypto from 'crypto';
-import { safeEqual, fetchPublicHttpsJson, RequestNotAllowedError, getOwnValue, validateXappRelayBody, parseCountryCode } from './util/security';
+import { safeEqual, fetchPublicHttpsJson, RequestNotAllowedError, getOwnValue, validateXappRelayBody, parseCountryCode, pickUnlFields } from './util/security';
 import { alertLog, clean, errorCode, redactedLog } from './util/logging';
 import { createRedisClient } from './util/redisClient';
 
@@ -975,8 +975,9 @@ export async function registerRoutes(fastify, opts, next) {
         //console.log("request params: " + JSON.stringify(request.params));
         try {
             if(request?.body?.url) {
-                //security: only public https hosts, no internal addresses, validated redirects, timeout and size limit (see util/security.ts)
-                return await fetchPublicHttpsJson(request.body.url);
+                //security: only public https hosts, no internal addresses, validated redirects, timeout and size limit (see util/security.ts).
+                //Only the fields of a UNL are returned, not everything the host answered
+                return pickUnlFields(await fetchPublicHttpsJson(request.body.url));
             } else
                 return {success: false }
         } catch(err) {
