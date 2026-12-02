@@ -5,10 +5,12 @@ import * as fetch from 'node-fetch';
 import {verifySignature} from 'verify-xrpl-signature'
 import { XummTypes } from 'xumm-sdk';
 import { TransactionValidation, EscrowRegistration } from './util/types';
-import { Client, TxRequest, TxResponse } from 'xahau'
+import { Client, ConnectionError } from 'xahau'
 import { isValidEscrowReference, getValueForReferer } from './util/security';
 import { EscrowReference, EscrowRegistrationDeps, EscrowRegistrationResult, matchesConfiguredPayment, isEscrowServicePayment, registerPaidEscrow } from './util/escrowService';
 import { alertLog, clean } from './util/logging';
+import { matchesExpectedTransaction, getLedgerErrorCode } from './util/ledgerTransaction';
+import { LedgerNodePool, LedgerLookup } from './util/ledgerNodes';
 //import { FormattedTransactionType, RippleAPI } from 'ripple-lib';
 require('log-timestamp');
 
@@ -20,40 +22,24 @@ export class Special {
     private mainNodes:string[] = ['wss://xahau.network', "ws://xyz.xahaudata.com"];
     private testNodes:string[] = ['wss://xahau-test.net','wss://xahau-test.net'];
 
-    private currentMainNode:number = 0;
-    private currentTestNode:number = 0;
-
-    private mainnetApi:Client = new Client(this.mainNodes[0]);
-    private testnetApi:Client = new Client(this.testNodes[0]);
+    //one shared connection per network. The node is only changed when there are connection problems (see util/ledgerNodes)
+    private mainnetNodes:LedgerNodePool = new LedgerNodePool("mainnet", this.mainNodes, (node) => new Client(node), (err) => err instanceof ConnectionError);
+    private testnetNodes:LedgerNodePool = new LedgerNodePool("testnet", this.testNodes, (node) => new Client(node), (err) => err instanceof ConnectionError);
 
     async init() {
         await this.xummBackend.init();
         await this.db.initDb("special");
         console.log("db init special done!");
         try {
-            await this.mainnetApi.connect();
+            await this.mainnetNodes.connect();
         } catch(err) {
-            console.log(err);
-            console.log("COULD NOT CONNECT MAIN NET API!")
-            try {
-                await this.switchNodes(false);
-            } catch(err) {
-                console.log(err);
-                console.log("COULD NOT CONNECT TO SECONDARY MAINNET NODE!")
-            }
+            console.log("COULD NOT CONNECT TO A MAINNET NODE! " + clean(err && err.message ? err.message : err));
         }
 
         try {
-            await this.testnetApi.connect();
+            await this.testnetNodes.connect();
         } catch(err) {
-            console.log(err);
-            console.log("COULD NOT CONNECT TEST NET API!")
-            try {
-                await this.switchNodes(true);
-            } catch(err) {
-                console.log(err);
-                console.log("COULD NOT CONNECT TO SECONDARY TESTNET NODE!")
-            }
+            console.log("COULD NOT CONNECT TO A TESTNET NODE! " + clean(err && err.message ? err.message : err));
         }
     }
 
@@ -241,6 +227,7 @@ export class Special {
                 //do on ledger verification for non trustset transactions!
                 let timeString = (isTestNet ? "Test_" : "Main_") + trxHash;
                 console.time(timeString);
+                //asks the node of the shared connection and, if that node does not confirm the transaction, one other node (see callXrplAndValidate)
                 let found = await this.callXrplAndValidate(trxHash, isTestNet, destinationAccount, payloadInfo.payload.request_json.Amount);
                 //console.log("Checked " + (isTestNet ? "Testnet:" : "Mainnet:"));
                 console.timeEnd(timeString);
@@ -255,32 +242,11 @@ export class Special {
                         originalPayload: payloadInfo
                     }
                 } else {
-
-                    //retry another node
-                    let timeString = (isTestNet ? "SWITCH_Test_" : "SWITCH_Main_") + trxHash;
-                    console.time(timeString);
-
-                    await this.switchNodes(isTestNet);
-                    let found = await this.callXrplAndValidate(trxHash, isTestNet, destinationAccount, payloadInfo.payload.request_json.Amount);
-
-                    console.timeEnd(timeString,);
-                    console.log(timeString +  ": " + found);
-
-                    if(found) {
-                        return {
-                            success: true,
-                            testnet: isTestNet,
-                            txid: trxHash,
-                            account: payloadInfo.response.account,
-                            originalPayload: payloadInfo
-                        }
-                    } else {
-                        return {
-                            success: false,
-                            testnet: isTestNet,
-                            account: payloadInfo.response.account,
-                            originalPayload: payloadInfo
-                        }
+                    return {
+                        success: false,
+                        testnet: isTestNet,
+                        account: payloadInfo.response.account,
+                        originalPayload: payloadInfo
                     }
                 }
             }
@@ -347,26 +313,20 @@ export class Special {
     //reads the escrow object from a validated ledger of the network the escrow is on. Returns null if there is no such escrow.
     //Throws if the ledger could not be asked, so "unknown" is never taken for "does not exist"
     async getEscrowFromLedger(escrow: EscrowReference): Promise<any> {
-        let xrplClient:Client = escrow.testnet ? this.testnetApi : this.mainnetApi;
-
-        if(!xrplClient.isConnected())
-            await xrplClient.connect();
-
-        let response:any;
-
         try {
-            response = await xrplClient.request({command: "ledger_entry", escrow: {owner: escrow.account, seq: escrow.sequence}, ledger_index: "validated"});
+            //a connection problem is answered with one more attempt on another node (see LedgerNodePool.request)
+            let response:any = await this.getNodes(escrow.testnet).request({command: "ledger_entry", escrow: {owner: escrow.account, seq: escrow.sequence}, ledger_index: "validated"});
+
+            if(!response || !response.result || !response.result.node || response.result.validated === false)
+                throw new Error("unexpected ledger_entry response");
+
+            return response.result.node;
         } catch(err) {
-            if(err && err.data && err.data.error === 'entryNotFound')
+            if(getLedgerErrorCode(err) === 'entryNotFound')
                 return null;
 
             throw err;
         }
-
-        if(!response || !response.result || !response.result.node || response.result.validated === false)
-            throw new Error("unexpected ledger_entry response");
-
-        return response.result.node;
     }
 
     private escrowRegistrationDeps(): EscrowRegistrationDeps {
@@ -503,166 +463,36 @@ export class Special {
         return found;
     }
 
-    async callXrplAndValidate(trxHash:string, testnet: boolean, destinationAccount?:any, amount?:any, retry?: boolean): Promise<boolean> {
-        try {
-            //console.log("checking bithomp with trxHash: " + trxHash);
-            //console.log("checking transaction with testnet: " + testnet + " - destination account: " + JSON.stringify(destinationAccount) + " - amount: " + JSON.stringify(amount));
-            let xrplClient:Client = testnet ? this.testnetApi : this.mainnetApi
-            try {
-                if(!xrplClient.isConnected()) {
-                    console.log("wss not connected for " + (testnet ? "testnet" : "mainnet" + ". Connecting..."))
-                    await xrplClient.connect();
-
-                    if(xrplClient.isConnected()) {
-                        if(testnet)
-                            console.log("connecting to " + this.testNodes[this.currentTestNode]);
-                        else
-                            console.log("connecting to " + this.mainNodes[this.currentMainNode]);
-                    } else {
-                        console.log("could not connect! switching nodes!")
-                        await this.switchNodes(testnet);
-                        xrplClient = testnet ? this.testnetApi : this.mainnetApi
-                    }
-                }
-            } catch(err) {
-                console.log("could not connect to: " + (testnet ? this.testNodes[this.currentTestNode] : this.mainNodes[this.currentMainNode]));
-                try {
-                    await this.switchNodes(testnet);
-
-                    //switchNodes created and connected a new shared client -> use it (no extra client which never gets disconnected)
-                    xrplClient = testnet ? this.testnetApi : this.mainnetApi;
-
-                    if(!xrplClient.isConnected()) {
-                        console.log("could not connect 2nd try to: " + (testnet ? this.testNodes[this.currentTestNode] : this.mainNodes[this.currentMainNode]));
-                        console.log("calling bithomp!")
-                        return this.callBithompAndValidate(trxHash, testnet, destinationAccount, amount);
-                    }
-                } catch(err) {
-                    console.log("ERROR! could not connect 2nd try to: " + (testnet ? this.testNodes[this.currentTestNode] : this.mainNodes[this.currentMainNode]));
-                    console.log("calling bithomp!")
-                    return this.callBithompAndValidate(trxHash, testnet, destinationAccount, amount);
-                }
-            }
-
-            let transactionRequest:TxRequest = {
-                command: "tx",
-                transaction: trxHash
-            }
-
-            let transaction:TxResponse = await xrplClient.request(transactionRequest);
-
-            //only validated transactions are final. Give the ledger a few seconds to validate a just submitted transaction
-            for(let i = 0; i < 4 && transaction && transaction.result && transaction.result.validated !== true; i++) {
-                await new Promise(resolve => setTimeout(resolve, 1500));
-                transaction = await xrplClient.request(transactionRequest);
-            }
-
-            if(transaction && transaction.result && transaction.result.validated !== true) {
-                console.log("Transaction not validated yet: " + trxHash);
-                return false;
-            }
-
-            if(transaction && transaction.result) {
-                //console.log("got ledger transaction from " + (testnet? "testnet:": "livenet:") + JSON.stringify(transaction));
-
-                //the xahau lib defaults to API v1 (transaction fields on result), API v2 puts them into result.tx_json. meta and validated stay on result in both.
-                //Do NOT rely on only one layout: the fields would be undefined and payments would fall through to the generic tesSUCCESS branch below.
-                const txJson:any = (transaction.result as any).tx_json || transaction.result;
-
-                //standard validation of successfull transaction
-                if(txJson && txJson.TransactionType === "Payment") {
-
-
-
-                    if((!destinationAccount || (txJson.Destination === destinationAccount.account
-                        && (!destinationAccount.tag || txJson.DestinationTag == destinationAccount.tag))) && transaction.result.meta && typeof(transaction.result.meta) === 'object' && transaction.result.meta.TransactionResult === 'tesSUCCESS') {
-
-                            const transactionMetaObject = typeof(transaction.result.meta) === 'object' ? transaction.result.meta : null;
-
-                            if(transactionMetaObject) {
-
-                                if(!amount) {
-                                    //no amount in request. Accept any amount then
-                                    return true;
-                                }
-                                //validate delivered amount
-                                else if(!isNaN(amount) && typeof(transactionMetaObject.delivered_amount) === 'string') {
-                                    //handle XRP amount
-                                    return transactionMetaObject.delivered_amount === amount;
-
-                                } else if(transactionMetaObject.delivered_amount && typeof(transactionMetaObject.delivered_amount) === 'object' && 'currency' in transactionMetaObject.delivered_amount && typeof(amount) === 'object') {
-                                    //amount not a number so it must be a IOU (MPT amounts have no currency/issuer and are rejected)
-                                    const deliveredIou = transactionMetaObject.delivered_amount;
-                                    return deliveredIou.currency === amount.currency //check currency
-                                        && deliveredIou.issuer === amount.issuer //check issuer
-                                            && Number(deliveredIou.value) === Number(amount.value); //check value (numeric, "1" equals "1.0")
-
-                                } else {
-                                    console.log("something is wrong here!");
-                                    console.log(JSON.stringify(transaction))
-                                    return false;
-                                }
-                            } else {
-                                console.log("something is wrong here 2!");
-                                console.log(JSON.stringify(transaction))
-                                return false;
-                            }
-
-                    } else {
-                        console.log("something is wrong here 3!");
-                        console.log(JSON.stringify(transaction))
-                        return false;
-                    }
-
-                } else if( transaction && transaction.result.meta && typeof(transaction.result.meta) === 'object' && transaction.result.meta.TransactionResult === 'tesSUCCESS') {
-                    return true;
-                } else {
-                    //transaction not valid
-                    return false;
-                }
-            } else {
-                return false;
-            }
-        } catch(err) {
-            console.log("Transaction not found on " +(testnet ? this.testNodes[this.currentTestNode] : this.mainNodes[this.currentMainNode]));
-            console.log(JSON.stringify(err));
-            console.log("switching nodes and trying again")
-            await this.switchNodes(testnet);
-            if(!retry) {
-                console.log("no retry, trying again with new node")
-                return this.callXrplAndValidate(trxHash, testnet, destinationAccount, amount, true);
-            } else {
-                console.log("is retry, could not find connection on either node.")
-                return false;
-            }
-        }
+    private getNodes(testnet: boolean): LedgerNodePool {
+        return testnet ? this.testnetNodes : this.mainnetNodes;
     }
 
-    async switchNodes(testnet:boolean): Promise<void> {
-        console.log("SWITCHING NODES!!!");
-        if(testnet) {
-            if(this.currentTestNode == 0)
-                this.currentTestNode = 1;
-            else 
-                this.currentTestNode = 0;
+    //validates a transaction against the ledger:
+    // 1. the node of the shared connection is asked. A validated transaction is final: it matches or it does not.
+    // 2. if that node has no validated transaction with this hash (or could not be asked), one other node is asked over a short-lived connection of its own.
+    //    The shared connection, which other requests are using, is not touched by that.
+    // 3. if no node could be asked at all, the explorer API is used.
+    async callXrplAndValidate(trxHash:string, testnet: boolean, destinationAccount?:any, amount?:any): Promise<boolean> {
+        try {
+            let lookup:LedgerLookup = await this.getNodes(testnet).findTransaction(trxHash);
 
-            await this.testnetApi.disconnect();
+            if(lookup.status === 'unavailable') {
+                console.log("no node available for " + (testnet ? "testnet" : "mainnet") + ". calling bithomp!");
+                return this.callBithompAndValidate(trxHash, testnet, destinationAccount, amount);
+            }
 
-            console.log("connecting to " + this.testNodes[this.currentTestNode]);
-            this.testnetApi = new Client(this.testNodes[this.currentTestNode]);
-            await this.testnetApi.connect();
+            if(lookup.status !== 'found')
+                return false;
 
-        } else {
-            if(this.currentMainNode == 0)
-                this.currentMainNode = 1;
-            else 
-                this.currentMainNode = 0;
+            let check = matchesExpectedTransaction(lookup.result, destinationAccount, amount);
 
-            await this.mainnetApi.disconnect();
+            if(!check.matches)
+                console.log("Transaction " + clean(trxHash, 80) + " does not match the request: " + check.reason);
 
-            console.log("connecting to " + this.mainNodes[this.currentMainNode]);
-            this.mainnetApi = new Client(this.mainNodes[this.currentMainNode]);
-            await this.mainnetApi.connect();
+            return check.matches;
+        } catch(err) {
+            console.log("ERROR callXrplAndValidate: " + clean(err && err.message ? err.message : err));
+            return false;
         }
     }
 

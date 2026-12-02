@@ -10,7 +10,7 @@ import { XummGetPayloadResponse } from 'xumm-sdk/dist/src/types';
 import * as crypto from 'crypto';
 import * as net from 'net';
 import { safeEqual, fetchPublicHttpsJson, RequestNotAllowedError, getOwnValue, validateXappRelayBody } from './util/security';
-import { clean } from './util/logging';
+import { alertLog, clean } from './util/logging';
 
 require('log-timestamp');
 
@@ -1207,19 +1207,52 @@ async function handleWebhookRequest(json:any): Promise<any> {
     }
 }
 
+//waiting times before the registration of a paid escrow is tried again (ledger node, database or executor not available, payment not validated yet)
+const ESCROW_PAYMENT_RETRY_DELAYS_MS:number[] = [5000, 15000, 60000, 180000];
+
+//escrow auto release, called by the webhook (not awaited there). Same checks and same registration as in '/api/v1/escrow/validatepayment/:payloadId'.
+//A result which is not final is tried again a few times. If a fee payment could not be turned into a registered escrow in the end, an ALERT line is written.
 async function handleEscrowPayment(payloadInfo: XummTypes.XummGetPayloadResponse) {
     //console.log("escrow/validatepayment PAYLOAD: " + JSON.stringify(payloadInfo));
 
     try {
 
-        if(payloadInfo && special.successfullPaymentPayloadValidation(payloadInfo)) {
-            //same checks and same registration as in '/api/v1/escrow/validatepayment/:payloadId'
-            let registration:EscrowRegistration = await special.registerEscrowForPayment(payloadInfo);
+        if(!(payloadInfo && special.successfullPaymentPayloadValidation(payloadInfo)))
+            return;
 
-            if(registration.success)
+        for(let attempt = 0; attempt <= ESCROW_PAYMENT_RETRY_DELAYS_MS.length; attempt++) {
+            let registration:EscrowRegistration;
+
+            try {
+                registration = await special.registerEscrowForPayment(payloadInfo);
+            } catch(err) {
+                registration = {success: false, retryable: true, testnet: false, reason: "error: " + clean(err && err.message ? err.message : err), message: "Escrow could not be registered."};
+            }
+
+            if(registration.success) {
                 console.log("Escrow stored!");
-            else
-                console.log("ERROR handleEscrowPayment: " + registration.message + " Reason: " + clean(registration.reason) + " Payload: " + clean(payloadInfo.meta.uuid));
+                return;
+            }
+
+            let details:string = registration.message + " Reason: " + clean(registration.reason) + " Payload: " + clean(payloadInfo.meta.uuid) + " Account: " + clean(payloadInfo.response.account);
+
+            if(registration.reason === "payment_mismatch") {
+                //not a fee payment of the service
+                console.log("ERROR handleEscrowPayment: " + details);
+                return;
+            }
+
+            if(!registration.retryable) {
+                alertLog("escrow auto release: payment received but the escrow was not registered. " + details);
+                return;
+            }
+
+            if(attempt < ESCROW_PAYMENT_RETRY_DELAYS_MS.length) {
+                console.log("handleEscrowPayment: attempt " + (attempt+1) + " failed, trying again in " + (ESCROW_PAYMENT_RETRY_DELAYS_MS[attempt] / 1000) + " seconds. " + details);
+                await new Promise(resolve => setTimeout(resolve, ESCROW_PAYMENT_RETRY_DELAYS_MS[attempt]));
+            } else {
+                alertLog("escrow auto release: payment received but the escrow could not be registered after " + (attempt+1) + " attempts. " + details);
+            }
         }
     } catch(err) {
         console.log("ERROR handleEscrowPayment: " + JSON.stringify(err));
