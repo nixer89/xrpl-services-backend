@@ -63,6 +63,8 @@ export const RATE_LIMIT_XAPP_MAX = rateLimitSetting('RATE_LIMIT_XAPP_MAX', 30);
 export const RATE_LIMIT_SEVDESK_MAX = rateLimitSetting('RATE_LIMIT_SEVDESK_MAX', 300);
 export const RATE_LIMIT_UNLCHECKER_MAX = rateLimitSetting('RATE_LIMIT_UNLCHECKER_MAX', 10);
 export const RATE_LIMIT_TRUSTLINES_MAX = rateLimitSetting('RATE_LIMIT_TRUSTLINES_MAX', 30);
+//'POST /api/resetCache' and 'POST /api/resetOrigins' (token in the header 'x-reset-token')
+export const RATE_LIMIT_RESET_MAX = rateLimitSetting('RATE_LIMIT_RESET_MAX', 5);
 //webhooks are sent by the servers of Xumm (and forwarded between the backends), so many of them come from the same address
 export const RATE_LIMIT_WEBHOOK_MAX = rateLimitSetting('RATE_LIMIT_WEBHOOK_MAX', 6000);
 
@@ -77,7 +79,7 @@ function rateLimitSetting(name: string, fallback: number): number {
 }
 
 const RATE_LIMIT_SETTINGS:string[] = ['RATE_LIMIT_GLOBAL_MAX', 'RATE_LIMIT_PAYLOAD_CREATE_MAX', 'RATE_LIMIT_PAYLOAD_READ_MAX', 'RATE_LIMIT_CHECK_MAX', 'RATE_LIMIT_XAPP_MAX',
-                                      'RATE_LIMIT_SEVDESK_MAX', 'RATE_LIMIT_UNLCHECKER_MAX', 'RATE_LIMIT_TRUSTLINES_MAX', 'RATE_LIMIT_WEBHOOK_MAX'];
+                                      'RATE_LIMIT_SEVDESK_MAX', 'RATE_LIMIT_UNLCHECKER_MAX', 'RATE_LIMIT_TRUSTLINES_MAX', 'RATE_LIMIT_WEBHOOK_MAX', 'RATE_LIMIT_RESET_MAX'];
 
 const NODE_SETTINGS:string[] = ['XAHAU_NODES_MAINNET', 'XAHAU_NODES_TESTNET'];
 
