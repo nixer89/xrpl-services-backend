@@ -37,7 +37,8 @@ let appIdsForPaymentCheck:string[] = [
                                     ];
 
 //rate limit of a route: requests per minute and client address (see keyGenerator in server.ts). Every route with an own limit has an own counter.
-//withHigherLimit: clients from the known address ranges above get three times the limit
+//withHigherLimit: clients from the known address ranges above get three times the limit. The key is the client address from util/clientAddress.ts,
+//so a client can not put itself into one of these ranges with a header
 function rateLimitFor(maxPerMinute: number, withHigherLimit?: boolean): any {
     return {
         max: withHigherLimit ? (async (req, key) => {

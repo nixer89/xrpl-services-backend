@@ -4,7 +4,8 @@ import * as apiRoute from './api';
 import * as config from './util/config';
 import * as scheduler from 'node-schedule';
 import pino from 'pino';
-import { isOriginAllowed, safeEqual, getClientAddress, filterAllowedOrigins, isHeadRequestToApi } from './util/security';
+import { isOriginAllowed, safeEqual, filterAllowedOrigins, isHeadRequestToApi, ClientInfo } from './util/security';
+import { getRequestClient } from './util/clientAddress';
 import { alertLog, clean } from './util/logging';
 import { createRedisClient } from './util/redisClient';
 import { watchCommandErrors } from './util/redisWatch';
@@ -73,9 +74,37 @@ async function loadAllowedOrigins(): Promise<string[]> {
   return origins.accepted;
 }
 
-//the address of the client. Headers are only used when the request comes from a trusted reverse proxy (see util/security.ts)
+//requests from the reverse proxy which came without a valid 'x-real-ip' header are all counted as one client. A few of them are normal
+//(a request which a program on this host sends directly to the server), many of them mean that the reverse proxy does not set the header
+const PROXY_WITHOUT_ADDRESS_PER_MINUTE = 60;
+let proxyWithoutAddressCount:number = 0;
+let proxyWithoutAddressWindow:number = 0;
+let lastProxyWithoutAddressAlert:number = 0;
+
+function countProxyWithoutAddress() {
+  let now:number = Date.now();
+
+  if(now - proxyWithoutAddressWindow > 60000) {
+    proxyWithoutAddressWindow = now;
+    proxyWithoutAddressCount = 0;
+  }
+
+  proxyWithoutAddressCount++;
+
+  if(proxyWithoutAddressCount > PROXY_WITHOUT_ADDRESS_PER_MINUTE && now - lastProxyWithoutAddressAlert > 600000) {
+    lastProxyWithoutAddressAlert = now;
+    alertLog("more than " + PROXY_WITHOUT_ADDRESS_PER_MINUTE + " requests per minute from the reverse proxy have no valid 'x-real-ip' header. They are all counted as ONE client for the rate limits. The reverse proxy has to set 'X-Real-IP' to the address which connected to it");
+  }
+}
+
+//the address of the client: the key of the rate limits (see util/clientAddress.ts and getClientInfo in util/security.ts)
 function getClientIp(req: any): string {
-  return getClientAddress(req && req.socket ? req.socket.remoteAddress : null, req ? req.headers : null, config.TRUSTED_PROXIES);
+  let client:ClientInfo = getRequestClient(req);
+
+  if(client.proxyWithoutAddress)
+    countProxyWithoutAddress();
+
+  return client.address;
 }
 
 let mongo = new DB.DB();
