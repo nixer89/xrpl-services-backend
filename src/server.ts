@@ -157,6 +157,11 @@ const start = async () => {
       }
       reply.send(error)
     });
+
+    //requests to unknown routes are counted too (with the limit which all routes without an own limit share). The answer is the standard 404 answer
+    fastify.setNotFoundHandler({ preHandler: fastify.rateLimit() }, function (request, reply) {
+      reply.code(404).send({ message: 'Route ' + request.method + ':' + request.url + ' not found', error: 'Not Found', statusCode: 404 });
+    });
       
     if(!config.BITHOMP_API_TOKEN) {
       console.log("No BITHOMP_API_TOKEN set");
