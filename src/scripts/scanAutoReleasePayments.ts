@@ -1,16 +1,7 @@
-import { Client, convertHexToString, convertStringToHex } from "xrpl";
+import { Client, convertStringToHex } from "xrpl";
 import { Xumm } from "../xumm";
 import { DB } from "../db";
-
-type ParsedPayment = {
-  txid?: string;
-  ledgerIndex?: number;
-  dateIso?: string;
-  payer?: string;
-  owner: string;
-  sequence: number;
-  memo: string;
-};
+import { ParsedPayment, rippleTimeToDateIso, parseFeePayment } from "../util/autoReleaseScan";
 
 function parseArgs(argv: string[]) {
   const args = argv.slice(2);
@@ -51,61 +42,6 @@ function parseArgs(argv: string[]) {
   return out;
 }
 
-function rippleTimeToDateIso(rippleTime?: number): string | undefined {
-  if (typeof rippleTime !== "number") return undefined;
-  // Ripple epoch starts 2000-01-01T00:00:00Z
-  const unixSeconds = rippleTime + 946684800;
-  return new Date(unixSeconds * 1000).toISOString();
-}
-
-function getMemoStrings(tx: any): string[] {
-  const memos = tx?.Memos;
-  if (!Array.isArray(memos)) return [];
-
-  const out: string[] = [];
-  for (const m of memos) {
-    const memo = m?.Memo;
-    if (!memo) continue;
-
-    const parts: string[] = [];
-    for (const k of ["MemoType", "MemoFormat", "MemoData"] as const) {
-      if (typeof memo[k] === "string" && memo[k].length > 0) {
-        try {
-          parts.push(convertHexToString(memo[k]));
-        } catch {
-          // ignore invalid hex
-        }
-      }
-    }
-
-    if (parts.length > 0) out.push(parts.join(" "));
-  }
-
-  return out;
-}
-
-function parseOwnerAndSequence(memo: string): { owner: string; sequence: number } | null {
-  // Example:
-  // "Payment for Auto Release of Escrow via xApp! Owner:r... Sequence: 98469506"
-  const ownerMatch = memo.match(/Owner\s*:\s*(r[1-9A-HJ-NP-Za-km-z]{24,34})/i);
-  const seqMatch = memo.match(/Sequence\s*:\s*(\d+)/i);
-  if (!ownerMatch || !seqMatch) return null;
-
-  const owner = ownerMatch[1];
-  const sequence = parseInt(seqMatch[1], 10);
-  if (!owner || !Number.isFinite(sequence)) return null;
-
-  return { owner, sequence };
-}
-
-function isOneXrpInboundPayment(tx: any, destination: string): boolean {
-  if (!tx || tx.TransactionType !== "Payment") return false;
-  if (tx.Destination !== destination) return false;
-  // Only XRP: Amount is a string in drops
-  if (typeof tx.Amount !== "string") return false;
-  return tx.Amount === "1000000";
-}
-
 function refundMemoMessage(refundCountXrp: number) {
   return `${refundCountXrp} XRP refund for duplicate Escrow Releaser Service fee payment. Your Escrow has been added and will be processed automatically.`;
 }
@@ -143,9 +79,15 @@ async function createRefundPayloadsForDuplicates(params: {
     const refundCount = Math.max(0, arr.length - 1);
     if (refundCount === 0) continue;
 
+    // the payer is the account which sent the fee payments (tx.Account). All payments of one escrow have to come from the escrow owner
     const payer = arr[0]?.payer;
     if (!payer) {
       results.push({ key, success: false, error: "missing payer in parsed tx" });
+      continue;
+    }
+
+    if (arr.some((p) => p.payer !== payer || p.owner !== payer)) {
+      results.push({ key, success: false, error: "payments of this escrow do not all come from the escrow owner" });
       continue;
     }
 
@@ -197,6 +139,11 @@ async function main() {
     process.exit(2);
   }
 
+  if (typeof refundAmountDropsPerFee !== "string" || !/^[1-9][0-9]*$/.test(refundAmountDropsPerFee)) {
+    console.log("ERROR: invalid --feeDrops. Example: 1000000");
+    process.exit(2);
+  }
+
   console.log(
     JSON.stringify(
       {
@@ -220,6 +167,8 @@ async function main() {
 
   const parsed: ParsedPayment[] = [];
   const seen = new Map<string, ParsedPayment[]>();
+  // every transaction counts once
+  const countedTxids = new Set<string>();
 
   let marker: any = undefined;
   let requestCount = 0;
@@ -260,33 +209,18 @@ async function main() {
           break;
         }
 
-        if (!isOneXrpInboundPayment(tx, destination)) continue;
+        // only successful payments in a validated ledger which delivered the fee, with an escrow reference which belongs to the payer (see util/autoReleaseScan)
+        const p = parseFeePayment(entry, destination, refundAmountDropsPerFee);
+        if (!p) continue;
 
-        const memoStrings = getMemoStrings(tx);
-        if (memoStrings.length === 0) continue;
+        if (typeof p.txid !== "string" || p.txid.length === 0 || countedTxids.has(p.txid)) continue;
+        countedTxids.add(p.txid);
 
-        for (const memo of memoStrings) {
-          if (!memo.toLowerCase().includes("payment for auto release of escrow")) continue;
-
-          const parsedInfo = parseOwnerAndSequence(memo);
-          if (!parsedInfo) continue;
-
-          const p: ParsedPayment = {
-            txid: tx.hash,
-            ledgerIndex: tx.ledger_index,
-            dateIso,
-            payer: tx.Account,
-            owner: parsedInfo.owner,
-            sequence: parsedInfo.sequence,
-            memo,
-          };
-
-          parsed.push(p);
-          const key = `${p.owner}:${p.sequence}`;
-          const arr = seen.get(key) || [];
-          arr.push(p);
-          seen.set(key, arr);
-        }
+        parsed.push(p);
+        const key = `${p.owner}:${p.sequence}`;
+        const arr = seen.get(key) || [];
+        arr.push(p);
+        seen.set(key, arr);
       }
 
       if (!marker) break;
