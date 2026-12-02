@@ -16,6 +16,11 @@ export const ALLOW_PUSH_BY_XRPL_ACCOUNT = process.env.ALLOW_PUSH_BY_XRPL_ACCOUNT
 //shared key for the transaction executor API. When set it is sent as header 'x-executor-key' with every call to the executor
 export const EXECUTOR_API_KEY = process.env.EXECUTOR_API_KEY;
 
+//ledger nodes (comma separated websocket urls), the first one is used and the next one after connection problems.
+//Only TLS endpoints (wss://) are accepted: the server does not start with another value.
+export const XAHAU_NODES_MAINNET = nodeList('XAHAU_NODES_MAINNET', ['wss://xahau.network']);
+export const XAHAU_NODES_TESTNET = nodeList('XAHAU_NODES_TESTNET', ['wss://xahau-test.net']);
+
 //escrow auto release service
 //origins (comma separated) of the applications which offer the service. They are resolved to their applications via the AllowedOrigins collection.
 //Not set: the built in list. Set to an empty value: no application can register an escrow.
@@ -62,6 +67,32 @@ function rateLimitSetting(name: string, fallback: number): number {
 const RATE_LIMIT_SETTINGS:string[] = ['RATE_LIMIT_GLOBAL_MAX', 'RATE_LIMIT_PAYLOAD_CREATE_MAX', 'RATE_LIMIT_PAYLOAD_READ_MAX', 'RATE_LIMIT_CHECK_MAX', 'RATE_LIMIT_XAPP_MAX',
                                       'RATE_LIMIT_SEVDESK_MAX', 'RATE_LIMIT_UNLCHECKER_MAX', 'RATE_LIMIT_TRUSTLINES_MAX', 'RATE_LIMIT_WEBHOOK_MAX'];
 
+const NODE_SETTINGS:string[] = ['XAHAU_NODES_MAINNET', 'XAHAU_NODES_TESTNET'];
+
+function isWssUrl(value: string): boolean {
+    try {
+        let url:URL = new URL(value);
+
+        return value.startsWith('wss://') && url.protocol === 'wss:' && url.hostname.length > 0 && url.username.length == 0 && url.password.length == 0;
+    } catch(err) {
+        return false;
+    }
+}
+
+//the wss:// urls of the setting, without duplicates. Not set (or nothing usable in it): the built in list.
+//Values which are not accepted are reported by validateConfig() and never used
+function nodeList(name: string, fallback: string[]): string[] {
+    let nodes:string[] = [];
+    let entries:string[] = splitList(process.env[name]);
+
+    for(let i = 0; i < entries.length; i++) {
+        if(isWssUrl(entries[i]) && !nodes.includes(entries[i]))
+            nodes.push(entries[i]);
+    }
+
+    return nodes.length > 0 ? nodes : fallback;
+}
+
 function splitList(value: string): string[] {
     if(!value || typeof value !== 'string')
         return [];
@@ -84,6 +115,23 @@ export function validateConfig(): string[] {
     for(let i = 0; i < ESCROW_SERVICE_ORIGINS.length; i++) {
         if(!isOrigin(ESCROW_SERVICE_ORIGINS[i]))
             errors.push("ESCROW_SERVICE_ORIGINS: '" + ESCROW_SERVICE_ORIGINS[i] + "' is not an origin (expected format: https://example.com)");
+    }
+
+    for(let i = 0; i < NODE_SETTINGS.length; i++) {
+        let value:string = process.env[NODE_SETTINGS[i]];
+
+        if(value == null)
+            continue;
+
+        let entries:string[] = splitList(value);
+
+        if(entries.length == 0)
+            errors.push(NODE_SETTINGS[i] + " is set but empty (expected format: wss://node1.example.com,wss://node2.example.com)");
+
+        for(let j = 0; j < entries.length; j++) {
+            if(!isWssUrl(entries[j]))
+                errors.push(NODE_SETTINGS[i] + ": '" + entries[j].substring(0, 100) + "' is not accepted. Only TLS endpoints (wss://) can be used");
+        }
     }
 
     if(!/^[1-9][0-9]*$/.test(ESCROW_SERVICE_PRICE_DROPS))

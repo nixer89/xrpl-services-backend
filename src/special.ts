@@ -19,8 +19,9 @@ export class Special {
     xummBackend = new Xumm.Xumm();
     db = new DB.DB();
 
-    private mainNodes:string[] = ['wss://xahau.network', "ws://xyz.xahaudata.com"];
-    private testNodes:string[] = ['wss://xahau-test.net','wss://xahau-test.net'];
+    //TLS endpoints only, from XAHAU_NODES_MAINNET / XAHAU_NODES_TESTNET (see util/config)
+    private mainNodes:string[] = config.XAHAU_NODES_MAINNET;
+    private testNodes:string[] = config.XAHAU_NODES_TESTNET;
 
     //one shared connection per network. The node is only changed when there are connection problems (see util/ledgerNodes)
     private mainnetNodes:LedgerNodePool = new LedgerNodePool("mainnet", this.mainNodes, (node) => new Client(node), (err) => err instanceof ConnectionError);
