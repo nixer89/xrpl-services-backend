@@ -12,6 +12,7 @@ import { safeEqual, fetchPublicHttpsJson, RequestNotAllowedError, getOwnValue, v
 import { alertLog, clean, errorCode, redactedLog } from './util/logging';
 import { createRedisClient } from './util/redisClient';
 import { ESCROW_SWEEP_INTERVAL_MS } from './util/escrowService';
+import { tryRepeatedly } from './util/retry';
 
 require('log-timestamp');
 
@@ -1177,16 +1178,8 @@ async function handleWebhookRequest(request:any): Promise<any> {
                     //console.log("trx result: " + payloadInfo?.response?.dispatched_result)
 
                     if(appIdsForPaymentCheck.includes(payloadInfo.application.uuidv4) && payloadInfo.custom_meta?.blob?.ip && payloadInfo.response && payloadInfo.response.dispatched_nodetype === "MAINNET" && payloadInfo.response.dispatched_result === "tesSUCCESS") {
-                        //check transaction on ledger
-                        let transactionCheck = await special.validateTransactionOnLedger(payloadInfo);
-                        //console.log(transactionCheck);
-
-                        if(transactionCheck && transactionCheck.success && !transactionCheck.testnet) {
-                            //console.log("transaction successfull");
-                            handlePaymentToSevdesk(payloadInfo);                    
-                        } else {
-                            console.log("TRANSACTION COULD NOT BE VALIDATED!")
-                        }
+                        //check transaction on ledger (several attempts) and create the voucher. Not awaited: the rest of the webhook does not wait for it
+                        validateAndSendToSevdesk(payloadInfo);
                     }
 
                     if(payloadInfo?.payload?.request_json?.Amount && typeof payloadInfo?.payload?.request_json?.Amount == 'string') {
@@ -1308,6 +1301,41 @@ async function saveTrustlineInfo(payloadInfo: XummGetPayloadResponse) {
     }
 }
 
+//sevDesk: a voucher is only created for a transaction which is validated on the ledger. The webhook can be here before the node has seen
+//the transaction, so the validation is tried up to three times, a few seconds apart. If the voucher is not created after that, an ALERT line is written
+const SEVDESK_VALIDATION_ATTEMPTS = 3;
+const SEVDESK_VALIDATION_WAIT_MS = 5000;
+
+//a voucher which is missing or not complete has to be looked at by somebody. Without the sevDesk import (IMPORT_SEVDESK) there are no vouchers, so nothing is missing
+function sevdeskAlert(message: string) {
+    if(config.IMPORT_SEVDESK === "true")
+        alertLog("sevdesk: " + message);
+    else
+        console.log("sevdesk (import is off): " + clean(message, 500));
+}
+
+async function validateAndSendToSevdesk(payloadInfo: XummGetPayloadResponse) {
+    try {
+        let validated:boolean = await tryRepeatedly(SEVDESK_VALIDATION_ATTEMPTS, SEVDESK_VALIDATION_WAIT_MS, async () => {
+            let transactionCheck = await special.validateTransactionOnLedger(payloadInfo);
+            //console.log(transactionCheck);
+
+            return transactionCheck != null && transactionCheck.success === true && !transactionCheck.testnet;
+        });
+
+        if(validated) {
+            //console.log("transaction successfull");
+            await handlePaymentToSevdesk(payloadInfo);
+        } else {
+            console.log("TRANSACTION COULD NOT BE VALIDATED!")
+            sevdeskAlert("payment " + clean(payloadInfo?.response?.txid, 80) + " could not be validated on the ledger in " + SEVDESK_VALIDATION_ATTEMPTS + " attempts. NO VOUCHER was created. Payload: " + clean(payloadInfo?.meta?.uuid, 60));
+        }
+    } catch(err) {
+        console.log("ERROR HANDLING BEFORE SEVDESK");
+        console.log(err);
+    }
+}
+
 async function handlePaymentToSevdesk(payloadInfo: XummGetPayloadResponse) {
     try {
         //payment went through!
@@ -1363,6 +1391,7 @@ async function handlePaymentToSevdesk(payloadInfo: XummGetPayloadResponse) {
             if(!exchangeResponse || exchangeResponse[0] == null || exchangeResponse[1] == null) {
                 //without an exchange rate the voucher would be created with 0 EUR
                 console.log("ERROR SEVDESK INTEGRATION: could not resolve EUR exchange rate. NO VOUCHER CREATED FOR HASH: " + txhash);
+                sevdeskAlert("no EUR exchange rate available. NO VOUCHER was created for payment " + clean(txhash, 80));
                 return;
             }
 
@@ -1380,6 +1409,7 @@ async function handlePaymentToSevdesk(payloadInfo: XummGetPayloadResponse) {
                 console.log("NO COUNTRY CODE OR IP!")
                 console.log("IP: " + (ip ? "set" : "not set"));
                 console.log("COUNTRYCODE: " + clean(countryCode, 10));
+                sevdeskAlert("no address of the payer. NO VOUCHER was created for payment " + clean(txhash, 80));
             }
             
         } else {
@@ -1388,6 +1418,10 @@ async function handlePaymentToSevdesk(payloadInfo: XummGetPayloadResponse) {
     } catch(err) {
         console.log("ERROR SEVDESK INTEGRATION")
         console.log(err);
+
+        //a voucher which was saved but not booked has its own ALERT line already (see sendToSevDesk)
+        if(!(err && err.alerted))
+            sevdeskAlert("the voucher for payment " + clean(payloadInfo?.response?.txid, 80) + " was NOT created or not completed (error: " + errorCode(err) + "). Please check it in sevDesk");
     }
 }
 
@@ -1682,15 +1716,28 @@ async function sendToSevDesk(date: Date, hash: string, ip: string, xrp: number, 
                 "createFeed": true
             }
 
-            //store booking
-            let bookResult = await fetch.default("https://my.sevdesk.de/api/v1/Voucher/"+encodeURIComponent(voucherId)+"/bookAmount",{headers: {"Authorization":config.SEVDESK_TOKEN, "content-type": "application/json", "Origin": "XRPL"}, method: "PUT", body: JSON.stringify(booking), timeout: SEVDESK_TIMEOUT_MS});
+            //store booking. From here on the voucher exists in sevDesk: if the booking does not work, the voucher is left half done and somebody has to look at it
+            let booked:boolean = false;
+            let bookingDetails:string = "";
 
-            let bookResultJson = await bookResult.json();
+            try {
+                let bookResult = await fetch.default("https://my.sevdesk.de/api/v1/Voucher/"+encodeURIComponent(voucherId)+"/bookAmount",{headers: {"Authorization":config.SEVDESK_TOKEN, "content-type": "application/json", "Origin": "XRPL"}, method: "PUT", body: JSON.stringify(booking), timeout: SEVDESK_TIMEOUT_MS});
+
+                let bookResultJson = await bookResult.json();
+                booked = !!(bookResultJson && bookResultJson.objects);
+
+                if(!booked)
+                    bookingDetails = redactedLog(bookResultJson, 500);
+            } catch(err) {
+                bookingDetails = "error: " + errorCode(err);
+            }
+
             //no dump of the answer in the log (it contains the booking data): only whether it worked
-            console.log("bookResult for voucher " + clean(voucherId, 40) + ": " + (bookResultJson && bookResultJson.objects ? "booked" : "NOT booked"));
+            console.log("bookResult for voucher " + clean(voucherId, 40) + ": " + (booked ? "booked" : "NOT booked"));
 
-            if(!bookResultJson || !bookResultJson.objects) {
-                throw new Error("SEVDESK bookAmount failed for voucher " + clean(voucherId, 40) + ": " + redactedLog(bookResultJson, 500));
+            if(!booked) {
+                sevdeskAlert("voucher " + clean(voucherId, 40) + " for payment " + clean(hash, 80) + " was saved but NOT booked. Please complete it in sevDesk");
+                throw Object.assign(new Error("SEVDESK bookAmount failed for voucher " + clean(voucherId, 40) + ": " + bookingDetails), {alerted: true});
             }
             
             await db.saveSevdeskTransaction(hash, account, ip, countryCode, xrp, eur, date);
