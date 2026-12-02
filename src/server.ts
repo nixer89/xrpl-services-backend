@@ -25,6 +25,20 @@ let allowedOrigins:string[];
 // Run the server!
 const start = async () => {
 
+    //check the configuration before anything is started
+    let configErrors:string[] = config.validateConfig();
+
+    if(configErrors.length > 0) {
+      for(let i = 0; i < configErrors.length; i++)
+        console.log("CONFIG ERROR: " + configErrors[i]);
+
+      process.exit(1);
+    }
+
+    let warnings:string[] = config.configWarnings();
+    for(let i = 0; i < warnings.length; i++)
+      console.log("CONFIG WARNING: " + warnings[i]);
+
     //logger.file opens the log file asynchronously and without creating the directory. A missing directory crashed the
     //process (ENOENT) and any early process.exit() threw "sonic boom is not ready yet", hiding the real error.
     //sync: true opens the file immediately (no 'ready' wait, no exit flush), mkdir: true creates the directory if missing.

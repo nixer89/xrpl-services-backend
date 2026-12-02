@@ -73,6 +73,11 @@ function extractJsonAfterMarker(line: string, marker: string): any | null {
   }
 }
 
+//the executor key is only sent when it is configured (EXECUTOR_API_KEY)
+function executorHeaders(): any {
+  return config.EXECUTOR_API_KEY ? { "x-executor-key": config.EXECUTOR_API_KEY } : {};
+}
+
 function escrowKey(e: EscrowFromLog) {
   return `${e.account}:${e.sequence}:${e.testnet ? "test" : "main"}`;
 }
@@ -85,7 +90,7 @@ async function escrowExists(escrow: EscrowFromLog): Promise<boolean> {
       String(escrow.sequence),
     )}/${encodeURIComponent(String(escrow.testnet))}`;
 
-  const res = await fetch(url);
+  const res = await fetch(url, { headers: executorHeaders() });
   if (!res.ok) throw new Error(`exists check failed (${res.status})`);
 
   const json: any = await res.json();
@@ -96,7 +101,7 @@ async function addEscrow(escrow: EscrowFromLog): Promise<boolean> {
   const base = config.TRANSACTION_EXECUTOR_API;
   const url = base + `/api/v1/escrowFinish`;
 
-  const res = await fetch(url, { method: "post", body: JSON.stringify(escrow) });
+  const res = await fetch(url, { method: "post", headers: executorHeaders(), body: JSON.stringify(escrow) });
   if (!res.ok) throw new Error(`add escrow failed (${res.status})`);
 
   const json: any = await res.json();

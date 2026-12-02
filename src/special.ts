@@ -523,6 +523,11 @@ export class Special {
         }
     }
 
+    //headers for all calls to the transaction executor. The executor key is only sent when it is configured (EXECUTOR_API_KEY)
+    private executorHeaders(): any {
+        return config.EXECUTOR_API_KEY ? {"x-executor-key": config.EXECUTOR_API_KEY} : {};
+    }
+
     async addEscrow(escrow: any): Promise<any> {
         //console.log("add escrow: account: " + JSON.stringify(escrow));
 
@@ -532,7 +537,7 @@ export class Special {
 
         let escrowToStore = {account: escrow.account, sequence: escrow.sequence, finishafter: escrow.finishafter, testnet: escrow.testnet};
         
-        let escrowListResponse:fetch.Response = await fetch.default(config.TRANSACTION_EXECUTOR_API+"/api/v1/escrowFinish", {method: "post", body: JSON.stringify(escrowToStore), timeout: 15000});
+        let escrowListResponse:fetch.Response = await fetch.default(config.TRANSACTION_EXECUTOR_API+"/api/v1/escrowFinish", {method: "post", headers: this.executorHeaders(), body: JSON.stringify(escrowToStore), timeout: 15000});
 
         if(escrowListResponse && escrowListResponse.ok) {
             return escrowListResponse.json();
@@ -548,7 +553,7 @@ export class Special {
         if(!isValidEscrowReference(escrow))
             throw "invalid escrow data";
         
-        let escrowListResponse:fetch.Response = await fetch.default(config.TRANSACTION_EXECUTOR_API+"/api/v1/escrowFinish/"+encodeURIComponent(escrow.account)+"/"+encodeURIComponent(String(escrow.sequence))+"/"+encodeURIComponent(String(escrow.testnet)), {method: "delete", timeout: 15000});
+        let escrowListResponse:fetch.Response = await fetch.default(config.TRANSACTION_EXECUTOR_API+"/api/v1/escrowFinish/"+encodeURIComponent(escrow.account)+"/"+encodeURIComponent(String(escrow.sequence))+"/"+encodeURIComponent(String(escrow.testnet)), {method: "delete", headers: this.executorHeaders(), timeout: 15000});
 
         if(escrowListResponse && escrowListResponse.ok) {
             return escrowListResponse.json();
@@ -565,7 +570,7 @@ export class Special {
         if(!isValidEscrowReference(escrow))
             throw "invalid escrow data";
         
-        let escrowListResponse:fetch.Response = await fetch.default(config.TRANSACTION_EXECUTOR_API+"/api/v1/escrowFinish/exists/"+encodeURIComponent(escrow.account)+"/"+encodeURIComponent(String(escrow.sequence))+"/"+encodeURIComponent(String(escrow.testnet)), {timeout: 15000});
+        let escrowListResponse:fetch.Response = await fetch.default(config.TRANSACTION_EXECUTOR_API+"/api/v1/escrowFinish/exists/"+encodeURIComponent(escrow.account)+"/"+encodeURIComponent(String(escrow.sequence))+"/"+encodeURIComponent(String(escrow.testnet)), {headers: this.executorHeaders(), timeout: 15000});
 
         if(escrowListResponse && escrowListResponse.ok) {
             return escrowListResponse.json();
@@ -582,7 +587,7 @@ export class Special {
         if(!accountInfo || typeof accountInfo.account !== 'string' || !/^r[1-9A-HJ-NP-Za-km-z]{24,34}$/.test(accountInfo.account) || (accountInfo.testnet != null && typeof accountInfo.testnet !== 'boolean'))
             throw "invalid account info";
 
-        let escrowListResponse:fetch.Response = await fetch.default(config.TRANSACTION_EXECUTOR_API+"/api/v1/escrows", {method: "post", body: JSON.stringify({account: accountInfo.account, testnet: accountInfo.testnet}), timeout: 15000});
+        let escrowListResponse:fetch.Response = await fetch.default(config.TRANSACTION_EXECUTOR_API+"/api/v1/escrows", {method: "post", headers: this.executorHeaders(), body: JSON.stringify({account: accountInfo.account, testnet: accountInfo.testnet}), timeout: 15000});
 
         if(escrowListResponse && escrowListResponse.ok) {
             return escrowListResponse.json();
@@ -596,9 +601,9 @@ export class Special {
         let escrowCountStats:fetch.Response = null;
 
         if(next)
-            escrowCountStats = await fetch.default(config.TRANSACTION_EXECUTOR_API+"/api/v1/stats/nextRelease", {timeout: 15000});
+            escrowCountStats = await fetch.default(config.TRANSACTION_EXECUTOR_API+"/api/v1/stats/nextRelease", {headers: this.executorHeaders(), timeout: 15000});
         else
-            escrowCountStats = await fetch.default(config.TRANSACTION_EXECUTOR_API+"/api/v1/stats/lastRelease", {timeout: 15000});
+            escrowCountStats = await fetch.default(config.TRANSACTION_EXECUTOR_API+"/api/v1/stats/lastRelease", {headers: this.executorHeaders(), timeout: 15000});
 
         if(escrowCountStats && escrowCountStats.ok) {
             return escrowCountStats.json();
@@ -610,7 +615,7 @@ export class Special {
     async getEscrowCurrentCount(): Promise<any> {
         //console.log("loading getEscrowCurrentCount");
         
-        let escrowCountStats:fetch.Response = await fetch.default(config.TRANSACTION_EXECUTOR_API+"/api/v1/stats/currentCount", {timeout: 15000});
+        let escrowCountStats:fetch.Response = await fetch.default(config.TRANSACTION_EXECUTOR_API+"/api/v1/stats/currentCount", {headers: this.executorHeaders(), timeout: 15000});
 
         if(escrowCountStats && escrowCountStats.ok) {
             return escrowCountStats.json();
