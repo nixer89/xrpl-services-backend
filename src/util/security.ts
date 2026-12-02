@@ -21,6 +21,30 @@ export function safeEqual(a: any, b: any): boolean {
 
 //origin allow-list check, used for CORS and for the onRequest hook (XSV-02, XSV-18)
 //plain entries are matched exactly. Only entries containing regex meta characters are used as (fully anchored) patterns
+//the origins (exact origins or patterns) which are accepted for requests from browsers.
+//requireHttps = false: all of them. requireHttps = true: only entries which start with 'https://', plus the entries which are listed in exceptions
+export function filterAllowedOrigins(origins: string[], requireHttps: boolean, exceptions: string[]): {accepted: string[], ignored: string[]} {
+    let accepted:string[] = [];
+    let ignored:string[] = [];
+
+    if(!Array.isArray(origins))
+        return {accepted: accepted, ignored: ignored};
+
+    for(let i = 0; i < origins.length; i++) {
+        let origin:any = origins[i];
+
+        if(typeof origin !== 'string' || origin.length == 0)
+            continue;
+
+        if(!requireHttps || origin.startsWith('https://') || (Array.isArray(exceptions) && exceptions.includes(origin)))
+            accepted.push(origin);
+        else
+            ignored.push(origin);
+    }
+
+    return {accepted: accepted, ignored: ignored};
+}
+
 export function isOriginAllowed(origin: any, allowedOrigins: string[]): boolean {
     if(typeof origin !== 'string' || !allowedOrigins)
         return false;

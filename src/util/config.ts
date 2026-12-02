@@ -46,6 +46,12 @@ export const ESCROW_SERVICE_PRICE_DROPS = (process.env.ESCROW_SERVICE_PRICE_DROP
 //Before this is switched on: a frontend which uses these checks for payments to other accounts has to use 'xrpl/validatetx' instead.
 export const ENFORCE_CONFIGURED_PAYMENT_DESTINATION = process.env.ENFORCE_CONFIGURED_PAYMENT_DESTINATION === "true";
 
+//origins of the AllowedOrigins collection which do not start with 'https://' (e.g. 'http://localhost:4200' of a development setup):
+//set to "true" to ignore them for requests from browsers (origin check and CORS). Not set: they are accepted as before.
+//HTTP_ORIGIN_EXCEPTIONS: origins (comma separated) which stay accepted when REQUIRE_HTTPS_ORIGINS is set
+export const REQUIRE_HTTPS_ORIGINS = process.env.REQUIRE_HTTPS_ORIGINS === "true";
+export const HTTP_ORIGIN_EXCEPTIONS = splitList(process.env.HTTP_ORIGIN_EXCEPTIONS);
+
 //addresses (comma separated) of reverse proxies which are allowed to tell the client address via 'cf-connecting-ip' / 'x-real-ip'. Loopback is always trusted
 export const TRUSTED_PROXIES = splitList(process.env.TRUSTED_PROXIES);
 
@@ -150,6 +156,11 @@ export function validateConfig(): string[] {
             if(!isWssUrl(entries[j]))
                 errors.push(NODE_SETTINGS[i] + ": '" + entries[j].substring(0, 100) + "' is not accepted. Only TLS endpoints (wss://) can be used");
         }
+    }
+
+    for(let i = 0; i < HTTP_ORIGIN_EXCEPTIONS.length; i++) {
+        if(!isOrigin(HTTP_ORIGIN_EXCEPTIONS[i]))
+            errors.push("HTTP_ORIGIN_EXCEPTIONS: '" + HTTP_ORIGIN_EXCEPTIONS[i] + "' is not an origin (expected format: http://example.com)");
     }
 
     if(!/^[1-9][0-9]*$/.test(ESCROW_SERVICE_PRICE_DROPS))

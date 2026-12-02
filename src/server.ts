@@ -4,7 +4,7 @@ import * as apiRoute from './api';
 import * as config from './util/config';
 import * as scheduler from 'node-schedule';
 import pino from 'pino';
-import { isOriginAllowed, safeEqual, getClientAddress } from './util/security';
+import { isOriginAllowed, safeEqual, getClientAddress, filterAllowedOrigins } from './util/security';
 import { alertLog, clean } from './util/logging';
 import { createRedisClient } from './util/redisClient';
 
@@ -40,6 +40,24 @@ redis.on('error', (err) => {
     alertLog("redis is not available, rate limits are NOT applied: " + clean(err));
   }
 });
+
+//the origins which are accepted for requests from browsers (origin check and CORS), from the AllowedOrigins collection.
+//With REQUIRE_HTTPS_ORIGINS only https origins (and HTTP_ORIGIN_EXCEPTIONS) are used. Without it all of them are used and the others are reported
+async function loadAllowedOrigins(): Promise<string[]> {
+  let origins = filterAllowedOrigins(await mongo.getAllowedOriginsAsArray(), config.REQUIRE_HTTPS_ORIGINS, config.HTTP_ORIGIN_EXCEPTIONS);
+
+  if(origins.ignored.length > 0)
+    console.log("origins without https are ignored (REQUIRE_HTTPS_ORIGINS): " + clean(origins.ignored.join(','), 1000));
+
+  if(!config.REQUIRE_HTTPS_ORIGINS) {
+    let withoutHttps:string[] = origins.accepted.filter(origin => !origin.startsWith('https://'));
+
+    if(withoutHttps.length > 0)
+      console.log("CONFIG WARNING: AllowedOrigins contains origins without https, they are accepted: " + clean(withoutHttps.join(','), 1000) + " (REQUIRE_HTTPS_ORIGINS=true ignores them)");
+  }
+
+  return origins.accepted;
+}
 
 //the address of the client. Headers are only used when the request comes from a trusted reverse proxy (see util/security.ts)
 function getClientIp(req: any): string {
@@ -152,7 +170,7 @@ const start = async () => {
       await mongo.ensureIndexes()
 
       console.log("adding cors");
-      allowedOrigins = await mongo.getAllowedOriginsAsArray();
+      allowedOrigins = await loadAllowedOrigins();
 
       console.log("setting allowed origins: " + allowedOrigins);
 
@@ -237,7 +255,7 @@ const start = async () => {
             if(safeEqual(config.RESET_CACHE_TOKEN, request.headers['x-reset-token'])) {
                 mongo.resetCache();
                 xummBackend.resetDBCache();
-                allowedOrigins = await mongo.getAllowedOriginsAsArray();
+                allowedOrigins = await loadAllowedOrigins();
 
                 return {success: true }
             } else
