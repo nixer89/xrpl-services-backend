@@ -78,6 +78,10 @@ export function evaluateEscrowLedgerEntry(node: any, account: string): {valid: b
     if(!Number.isInteger(node.FinishAfter) || node.FinishAfter <= 0)
         return {valid: false, reason: "escrow has no FinishAfter"};
 
+    //an escrow with a crypto condition can only be finished with its fulfillment, which the service does not have
+    if(node.Condition != null)
+        return {valid: false, reason: "escrow has a Condition"};
+
     return {valid: true, finishafter: new Date((node.FinishAfter + RIPPLE_EPOCH_OFFSET) * 1000).toISOString()};
 }
 
