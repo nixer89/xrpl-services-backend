@@ -4,7 +4,7 @@ import * as apiRoute from './api';
 import * as config from './util/config';
 import * as scheduler from 'node-schedule';
 import pino from 'pino';
-import { isOriginAllowed, safeEqual, getClientAddress, filterAllowedOrigins } from './util/security';
+import { isOriginAllowed, safeEqual, getClientAddress, filterAllowedOrigins, isHeadRequestToApi } from './util/security';
 import { alertLog, clean } from './util/logging';
 import { createRedisClient } from './util/redisClient';
 
@@ -212,6 +212,12 @@ const start = async () => {
 
         //path without query string
         const requestPath:string = request.raw.url.split('?')[0];
+
+        //HEAD is not offered by the API (GET, POST, DELETE and OPTIONS are). '/' is not affected
+        if(isHeadRequestToApi(request.method, request.routeOptions ? request.routeOptions.url : null, requestPath)) {
+          reply.code(405).header('allow', 'GET, POST, DELETE, OPTIONS').send();
+          return;
+        }
 
         if(request.raw.url != '/' &&
             !request.raw.url.startsWith('/docs/') &&
