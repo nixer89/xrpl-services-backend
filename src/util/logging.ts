@@ -38,3 +38,66 @@ export function errorCode(err: any): string {
 
     return code.length > 0 ? code.substring(0, 40) : "unknown";
 }
+
+//names of fields which are never written to the log: Xumm user tokens, signed transaction blobs, api keys / secrets and other credentials
+const REDACTED_FIELDS:string[] = ['usertoken', 'issuedusertoken', 'token', 'ott', 'jwt', 'authorization', 'cookie', 'setcookie', 'xapikey', 'xapisecret', 'xexecutorkey', 'xresettoken',
+                                  'apikey', 'secret', 'password', 'passwd', 'seed', 'familyseed', 'mnemonic', 'privatekey', 'hex', 'txblob', 'signedblob', 'signedtxblob', 'ip'];
+const REDACTED_FIELD_ENDINGS:string[] = ['token', 'secret', 'password', 'apikey'];
+
+function isRedactedField(name: string): boolean {
+    let normalized:string = name.toLowerCase().replace(/[-_]/g, '');
+
+    return REDACTED_FIELDS.includes(normalized) || REDACTED_FIELD_ENDINGS.some(ending => normalized.endsWith(ending));
+}
+
+//returns a copy of the value for the log: the values of the fields above are replaced (on every level), everything else is kept.
+//The value itself is not changed
+export function redact(value: any): any {
+    return redactValue(value, 0, new WeakSet());
+}
+
+function redactValue(value: any, depth: number, seen: WeakSet<object>): any {
+    if(value == null || typeof value !== 'object')
+        return typeof value === 'function' ? undefined : value;
+
+    if(seen.has(value))
+        return "[circular]";
+
+    if(depth >= 8)
+        return "[...]";
+
+    seen.add(value);
+
+    if(Array.isArray(value))
+        return value.slice(0, 50).map(entry => redactValue(entry, depth + 1, seen));
+
+    if(value instanceof Date)
+        return value.toISOString();
+
+    let copy:any = {};
+
+    for(let key of Object.keys(value)) {
+        if(isRedactedField(key))
+            copy[key] = value[key] == null ? value[key] : "[redacted]";
+        else
+            copy[key] = redactValue(value[key], depth + 1, seen);
+    }
+
+    return copy;
+}
+
+//one log line for an object (e.g. the answer of an API): redacted, without line breaks and with a limited length
+export function redactedLog(value: any, maxLength?: number): string {
+    let parsed:any = value;
+
+    //the text of a response can be JSON
+    if(typeof value === 'string') {
+        try {
+            parsed = JSON.parse(value);
+        } catch(err) {
+            parsed = value;
+        }
+    }
+
+    return clean(redact(parsed), maxLength);
+}
