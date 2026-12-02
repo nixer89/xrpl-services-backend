@@ -3,7 +3,6 @@ import * as DB from './db';
 import * as apiRoute from './api';
 import * as config from './util/config';
 import * as scheduler from 'node-schedule';
-import * as fs from 'fs';
 import pino from 'pino';
 import { isOriginAllowed, safeEqual, getClientAddress } from './util/security';
 import { alertLog, clean } from './util/logging';
@@ -208,21 +207,8 @@ const start = async () => {
         if(request['start']) {
           let responseTime = Date.now() - request['start'];
           if(responseTime > 2000) {
-            console.log("response time: " + responseTime + ' ms.')
-            //only log non sensitive data (no body, headers, params, query, url or response payload -> they contain tokens)
-            fs.appendFileSync('./longRunners.txt', JSON.stringify({
-              time: responseTime,
-              request: {
-                ip: request.ip,
-                hostname: request.hostname,
-                method: request.method,
-                routerPath: request.routeOptions?.url //request.routerPath was removed in fastify v5
-              },
-              response: {
-                statusCode: reply.statusCode
-              }
-            })+",\n");
-            console.log("saved long runner!")
+            //slow requests go to the normal log, one line each. Only non sensitive data (no body, headers, params, query, url or response payload -> they contain tokens)
+            console.log("SLOW REQUEST: " + responseTime + " ms. " + request.method + " " + clean(request.routeOptions?.url, 120) + " status: " + reply.statusCode); //request.routerPath was removed in fastify v5
           }
         }
         
