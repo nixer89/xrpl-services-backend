@@ -11,6 +11,7 @@ import * as crypto from 'crypto';
 import * as net from 'net';
 import { safeEqual, fetchPublicHttpsJson, RequestNotAllowedError, getOwnValue, validateXappRelayBody } from './util/security';
 import { alertLog, clean } from './util/logging';
+import { createRedisClient } from './util/redisClient';
 
 require('log-timestamp');
 
@@ -53,11 +54,9 @@ function rateLimitFor(maxPerMinute: number, withHigherLimit?: boolean): any {
     };
 }
 
-const Redis = require('ioredis')
-const redis = new Redis({
+//REDIS_URL or DB_IP (+ REDIS_PASSWORD), see util/redisClient
+const redis = createRedisClient({
   connectionName: 'xahau-xumm-backend',
-  host: process.env.DB_IP || '127.0.0.1',
-  port: 6379,
   connectTimeout: 500,
   maxRetriesPerRequest: 1
 })
