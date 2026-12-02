@@ -22,6 +22,11 @@ export const ESCROW_SERVICE_ORIGINS = splitList(process.env.ESCROW_SERVICE_ORIGI
 //price of the service in drops. The fee payment has to have exactly this amount (it has to match the 'fixAmount' of the applications above)
 export const ESCROW_SERVICE_PRICE_DROPS = (process.env.ESCROW_SERVICE_PRICE_DROPS || '1000000').trim();
 
+//payment checks ('check/payment*', 'check/timed/payment*', 'check/signinToValidatePayment'): set to "true" to confirm a payment only if it went to a destination account
+//which is configured for the application (and has one of its fix amounts, if there are any). Not set: the payment is compared with the values of its own payload.
+//Before this is switched on: a frontend which uses these checks for payments to other accounts has to use 'xrpl/validatetx' instead.
+export const ENFORCE_CONFIGURED_PAYMENT_DESTINATION = process.env.ENFORCE_CONFIGURED_PAYMENT_DESTINATION === "true";
+
 function splitList(value: string): string[] {
     if(!value || typeof value !== 'string')
         return [];

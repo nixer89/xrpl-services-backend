@@ -6,7 +6,7 @@ import {verifySignature} from 'verify-xrpl-signature'
 import { XummTypes } from 'xumm-sdk';
 import { TransactionValidation, EscrowRegistration } from './util/types';
 import { Client, TxRequest, TxResponse } from 'xrpl'
-import { isValidEscrowReference } from './util/security';
+import { isValidEscrowReference, getValueForReferer } from './util/security';
 import { EscrowReference, EscrowRegistrationDeps, EscrowRegistrationResult, matchesConfiguredPayment, isEscrowServicePayment, registerPaidEscrow } from './util/escrowService';
 import { alertLog, clean } from './util/logging';
 //import { FormattedTransactionType, RippleAPI } from 'ripple-lib';
@@ -152,17 +152,11 @@ export class Special {
             let originProperties = await this.db.getOriginProperties(appId);
 
             if(originProperties && originProperties.payloadValidationTimeframe && JSON.stringify(originProperties.payloadValidationTimeframe).trim().length > 0) {
-                //resolve validation time
-                let validationTime:number = 0;
-                if(originProperties.payloadValidationTimeframe[referer])
-                    validationTime = originProperties.payloadValidationTimeframe[referer];
-                else if(originProperties.payloadValidationTimeframe[origin+'/*'])
-                    validationTime = originProperties.payloadValidationTimeframe[origin+'/*'];
-                else if(originProperties.payloadValidationTimeframe['*'])
-                    validationTime = originProperties.payloadValidationTimeframe['*'];
+                //resolve validation time (own property lookups only: referer and origin come from the client)
+                let validationTime:number = getValueForReferer(originProperties.payloadValidationTimeframe, referer, origin) || 0;
 
                 if(validationTime == -1 || (transactionDate && transactionDate.setTime(transactionDate.getTime()+validationTime) > Date.now())) {
-                    return this.validateTransactionOnLedger(payloadInfo);
+                    return this.validatePaymentOnLedger(payloadInfo);
                 } else {
                     return { success: false, payloadExpired : true, testnet: false, account: payloadInfo.response.account};
                 }
@@ -194,6 +188,28 @@ export class Special {
             payloadIdsForXummUserId = await this.db.getPayloadIdsByXummIdForApplication(applicationId, xummUserId, payloadType);
 
         return payloadIdsForXummUserId.includes(payloadId);
+    }
+
+    //used by the payment checks ('check/payment*', 'check/timed/payment*', 'check/signinToValidatePayment').
+    //With ENFORCE_CONFIGURED_PAYMENT_DESTINATION a payment is only confirmed if it matches the server side configuration of the application:
+    //one of the configured destination accounts (if there are any) and one of the configured fix amounts (if there are any).
+    //Without it (default) the transaction is compared with the values of its own payload, as before.
+    async validatePaymentOnLedger(payloadInfo: XummTypes.XummGetPayloadResponse): Promise<TransactionValidation> {
+        if(config.ENFORCE_CONFIGURED_PAYMENT_DESTINATION) {
+            let matchesConfiguration:boolean = false;
+
+            try {
+                matchesConfiguration = matchesConfiguredPayment(payloadInfo.payload.request_json, await this.db.getOriginProperties(payloadInfo.application.uuidv4), false);
+            } catch(err) {
+                console.log("ERROR validatePaymentOnLedger");
+                console.log(err);
+            }
+
+            if(!matchesConfiguration)
+                return { success: false, testnet: false, account: payloadInfo.response.account };
+        }
+
+        return this.validateTransactionOnLedger(payloadInfo);
     }
 
     async validateTransactionOnLedger(payloadInfo: XummTypes.XummGetPayloadResponse): Promise<TransactionValidation> {

@@ -9,7 +9,7 @@ import { AllowedOrigins, EscrowRegistration, GenericBackendPostRequestOptions, T
 import { XummGetPayloadResponse } from 'xumm-sdk/dist/src/types';
 import * as crypto from 'crypto';
 import * as net from 'net';
-import { safeEqual, fetchPublicHttpsJson, RequestNotAllowedError } from './util/security';
+import { safeEqual, fetchPublicHttpsJson, RequestNotAllowedError, getOwnValue } from './util/security';
 import { clean } from './util/logging';
 
 require('log-timestamp');
@@ -505,7 +505,7 @@ export async function registerRoutes(fastify, opts, next) {
                 let payloadInfo:XummTypes.XummGetPayloadResponse = await xummBackend.getPayloadInfoByOrigin(request.headers.origin, request.params.payloadId, "check_payment_payloadid_endpoint");
 
                 if(payloadInfo && special.successfullPaymentPayloadValidation(payloadInfo)) {
-                    let validation = await special.validateTransactionOnLedger(payloadInfo);
+                    let validation = await special.validatePaymentOnLedger(payloadInfo);
                     
                     return validation;
                 }
@@ -531,7 +531,7 @@ export async function registerRoutes(fastify, opts, next) {
                 let payloadInfo:XummTypes.XummGetPayloadResponse = await special.getPayloadInfoForFrontendId(request.headers.origin, request.params, 'payment');
 
                 if(payloadInfo && special.successfullPaymentPayloadValidation(payloadInfo)) {
-                    let validation = await special.validateTransactionOnLedger(payloadInfo);
+                    let validation = await special.validatePaymentOnLedger(payloadInfo);
 
                     return validation;
                 }
@@ -555,7 +555,7 @@ export async function registerRoutes(fastify, opts, next) {
                 let payloadInfo:XummTypes.XummGetPayloadResponse = await xummBackend.getPayloadInfoByOrigin(request.headers.origin, request.params.payloadId, "check_payment_referer__endpoint");
 
                 if(payloadInfo && special.successfullPaymentPayloadValidation(payloadInfo)) {
-                    let validation = await special.validateTransactionOnLedger(payloadInfo);
+                    let validation = await special.validatePaymentOnLedger(payloadInfo);
 
                     return validation;
                 }
@@ -587,7 +587,7 @@ export async function registerRoutes(fastify, opts, next) {
                 let payloadInfo:XummTypes.XummGetPayloadResponse = await special.getPayloadInfoForFrontendId(request.headers.origin, request.params, 'payment', refererURL);
 
                 if(payloadInfo && special.successfullPaymentPayloadValidation(payloadInfo)) {
-                    let validation = await special.validateTransactionOnLedger(payloadInfo);
+                    let validation = await special.validatePaymentOnLedger(payloadInfo);
 
                     return validation;
                 }
@@ -1589,7 +1589,7 @@ async function sendToSevDesk(date: Date, hash: string, ip: string, xrp: number, 
     let euCountryCode:string = countryCode === 'GR' ? 'EL' : countryCode;
 
     //check if we are EU rate
-    if(taxRates[euCountryCode] != null) {
+    if(getOwnValue(taxRates, euCountryCode) != null) {
 
         //disabled OOS from 1st of October 2024
         let disabledOOS = new Date("2024-10-01T01:00:00.000Z");
