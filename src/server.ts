@@ -9,6 +9,7 @@ import { getRequestClient } from './util/clientAddress';
 import { alertLog, clean } from './util/logging';
 import { createRedisClient } from './util/redisClient';
 import { watchCommandErrors } from './util/redisWatch';
+import { escrowServiceConfigProblems } from './util/escrowService';
 
 require('log-timestamp');
 
@@ -226,10 +227,23 @@ const start = async () => {
 
       console.log("setting allowed origins: " + allowedOrigins);
 
-      //escrow auto release service: every configured origin has to belong to an application
+      //escrow auto release service: every configured origin has to belong to an application, and the configuration of that application
+      //(fixAmount, destinationAccount) has to fit to the price of the service. Otherwise its fee payments are not accepted
+      let escrowServiceApplications:string[] = [];
+
       for(let i = 0; i < config.ESCROW_SERVICE_ORIGINS.length; i++) {
-        if(!(await mongo.getAppIdForOrigin(config.ESCROW_SERVICE_ORIGINS[i])))
+        let escrowServiceApplication:string = await mongo.getAppIdForOrigin(config.ESCROW_SERVICE_ORIGINS[i]);
+
+        if(!escrowServiceApplication) {
           console.log("CONFIG WARNING: ESCROW_SERVICE_ORIGINS: no application found in AllowedOrigins for origin " + config.ESCROW_SERVICE_ORIGINS[i]);
+        } else if(!escrowServiceApplications.includes(escrowServiceApplication)) {
+          escrowServiceApplications.push(escrowServiceApplication);
+
+          let problems:string[] = escrowServiceConfigProblems(await mongo.getOriginProperties(escrowServiceApplication), config.ESCROW_SERVICE_PRICE_DROPS);
+
+          for(let j = 0; j < problems.length; j++)
+            console.log("CONFIG WARNING: ESCROW_SERVICE_ORIGINS: application " + clean(escrowServiceApplication, 60) + " (origin " + config.ESCROW_SERVICE_ORIGINS[i] + "): " + problems[j] + ". Its payments are NOT accepted for the escrow auto release service");
+        }
       }
       await fastify.register(require('@fastify/cors'), {
         origin: (origin, cb) => {

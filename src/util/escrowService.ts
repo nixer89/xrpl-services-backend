@@ -98,6 +98,22 @@ export function isEscrowServicePayment(params: {applicationId: any, serviceAppli
     return matchesConfiguredPayment(request, params.originProperties, true);
 }
 
+//compares the configuration of an application which offers the service with the price of the service. Returns what does not fit (nothing: empty list).
+//With one of these problems no payment of the application is accepted by isEscrowServicePayment
+export function escrowServiceConfigProblems(originProperties: any, priceDrops: string): string[] {
+    const problems:string[] = [];
+    const amounts:any[] = ownValues(originProperties ? originProperties.fixAmount : null);
+    const destinations:any[] = ownValues(originProperties ? originProperties.destinationAccount : null);
+
+    if(!amounts.some(amount => amount != null && typeof amount !== 'object' && String(amount) === priceDrops))
+        problems.push("none of its fixAmount values equals ESCROW_SERVICE_PRICE_DROPS (" + priceDrops + ")");
+
+    if(!destinations.some(destination => destination && typeof destination === 'object' && typeof destination.account === 'string' && destination.account.length > 0))
+        problems.push("it has no destinationAccount");
+
+    return problems;
+}
+
 const RIPPLE_EPOCH_OFFSET = 946684800;
 
 //checks the escrow object which was read from a validated ledger. The release time is taken from the ledger object.

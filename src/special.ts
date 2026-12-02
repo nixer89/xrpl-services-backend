@@ -379,8 +379,24 @@ export class Special {
         let escrow:any = payloadInfo.custom_meta ? payloadInfo.custom_meta.blob : null;
 
         //security: the payment has to be the fee payment of the service (application, price and destination account are taken from the server configuration only)
-        if(!(await this.isEscrowServicePayment(payloadInfo)))
+        if(!(await this.isEscrowServicePayment(payloadInfo))) {
+            //an application which offers the service sent a payment with an escrow reference, and it is not accepted as the fee payment:
+            //either somebody tries something, or the configuration does not fit (price, fixAmount, destinationAccount) and paid escrows are refused
+            try {
+                if(isValidEscrowReference(escrow) && (await this.getEscrowServiceApplicationIds()).includes(applicationId) && this.escrowAlerts.shouldAlert("gate|" + payloadId)) {
+                    let request:any = payloadInfo.payload ? payloadInfo.payload.request_json : null;
+
+                    alertLog("escrow auto release: a payment with an escrow reference is NOT accepted as fee payment and the escrow " + escrow.account + ":" + escrow.sequence + " is NOT registered."
+                        + " Amount or destination account do not match the configuration (ESCROW_SERVICE_PRICE_DROPS: " + config.ESCROW_SERVICE_PRICE_DROPS + ", fixAmount and destinationAccount of the application)."
+                        + " Amount: " + clean(request ? request.Amount : null, 120) + " Destination: " + clean(request ? request.Destination : null, 60)
+                        + " Application: " + clean(applicationId, 60) + " Payload: " + clean(payloadId, 60) + " Account: " + clean(account, 60));
+                }
+            } catch(err) {
+                //reporting must never change the result
+            }
+
             return {success: false, retryable: false, testnet: false, reason: "payment_mismatch", message: "Your payment does not match the required destination account or amount. Auto Release could not be enabled!"};
+        }
 
         let isTestNet:boolean = this.isTestnetPayload(payloadInfo);
         let txid:string = payloadInfo.response.txid;
