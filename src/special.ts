@@ -4,9 +4,11 @@ import * as config from './util/config'
 import * as fetch from 'node-fetch';
 import {verifySignature} from 'verify-xrpl-signature'
 import { XummTypes } from 'xumm-sdk';
-import { TransactionValidation } from './util/types';
+import { TransactionValidation, EscrowRegistration } from './util/types';
 import { Client, TxRequest, TxResponse } from 'xahau'
 import { isValidEscrowReference } from './util/security';
+import { EscrowReference, EscrowRegistrationDeps, EscrowRegistrationResult, matchesConfiguredPayment, isEscrowServicePayment, registerPaidEscrow } from './util/escrowService';
+import { alertLog, clean } from './util/logging';
 //import { FormattedTransactionType, RippleAPI } from 'ripple-lib';
 require('log-timestamp');
 
@@ -279,28 +281,153 @@ export class Special {
     //security: the fee payment for a server side service (escrow auto release) must go to a destination account which is configured on the server
     //for this application and must have one of the configured (fix) amounts. The client can skip the server side overwrite of Destination/Amount
     //when creating the payload (options.isRawTrx / options.issuing), so this is checked again here against the server configuration only.
+    //An application without configured destination or without configured amount never matches.
     async isPaymentToConfiguredDestination(payloadInfo: XummTypes.XummGetPayloadResponse): Promise<boolean> {
         try {
-            let request:any = payloadInfo.payload.request_json;
             let originProperties:any = await this.db.getOriginProperties(payloadInfo.application.uuidv4);
 
-            let destinations:any[] = originProperties && originProperties.destinationAccount && typeof originProperties.destinationAccount === 'object' ? Object.values(originProperties.destinationAccount) : [];
-            let amounts:any[] = originProperties && originProperties.fixAmount && typeof originProperties.fixAmount === 'object' ? Object.values(originProperties.fixAmount) : [];
-
-            if(destinations.length > 0 && !destinations.some(destination => destination && destination.account === request.Destination
-                    && (!(destination.tag && Number.isInteger(destination.tag)) || request.DestinationTag == destination.tag)))
-                return false;
-
-            if(amounts.length > 0 && !amounts.some(amount => (amount && typeof amount === 'object')
-                    ? (request.Amount && typeof request.Amount === 'object' && amount.currency === request.Amount.currency && amount.issuer === request.Amount.issuer && String(amount.value) === String(request.Amount.value))
-                    : (typeof request.Amount === 'string' && String(amount) === request.Amount)))
-                return false;
-
-            return true;
+            return matchesConfiguredPayment(payloadInfo.payload.request_json, originProperties, true);
         } catch(err) {
             console.log("ERROR isPaymentToConfiguredDestination");
             console.log(err);
             return false;
+        }
+    }
+
+    //the applications which offer the escrow auto release service (config.ESCROW_SERVICE_ORIGINS resolved via the AllowedOrigins collection)
+    async getEscrowServiceApplicationIds(): Promise<string[]> {
+        let applicationIds:string[] = [];
+
+        for(let i = 0; i < config.ESCROW_SERVICE_ORIGINS.length; i++) {
+            let applicationId:string = await this.db.getAppIdForOrigin(config.ESCROW_SERVICE_ORIGINS[i]);
+
+            if(applicationId && !applicationIds.includes(applicationId))
+                applicationIds.push(applicationId);
+        }
+
+        return applicationIds;
+    }
+
+    //the fee payment of the escrow auto release service: created by an application which offers the service, with the price of the service,
+    //to a destination account which is configured for that application
+    async isEscrowServicePayment(payloadInfo: XummTypes.XummGetPayloadResponse): Promise<boolean> {
+        try {
+            let applicationId:string = payloadInfo.application.uuidv4;
+
+            return isEscrowServicePayment({
+                    applicationId: applicationId,
+                    serviceApplicationIds: await this.getEscrowServiceApplicationIds(),
+                    priceDrops: config.ESCROW_SERVICE_PRICE_DROPS,
+                    request: payloadInfo.payload.request_json,
+                    originProperties: await this.db.getOriginProperties(applicationId)
+                }) && await this.isPaymentToConfiguredDestination(payloadInfo);
+        } catch(err) {
+            console.log("ERROR isEscrowServicePayment");
+            console.log(err);
+            return false;
+        }
+    }
+
+    //reads the escrow object from a validated ledger of the network the escrow is on. Returns null if there is no such escrow.
+    //Throws if the ledger could not be asked, so "unknown" is never taken for "does not exist"
+    async getEscrowFromLedger(escrow: EscrowReference): Promise<any> {
+        let xrplClient:Client = escrow.testnet ? this.testnetApi : this.mainnetApi;
+
+        if(!xrplClient.isConnected())
+            await xrplClient.connect();
+
+        let response:any;
+
+        try {
+            response = await xrplClient.request({command: "ledger_entry", escrow: {owner: escrow.account, seq: escrow.sequence}, ledger_index: "validated"});
+        } catch(err) {
+            if(err && err.data && err.data.error === 'entryNotFound')
+                return null;
+
+            throw err;
+        }
+
+        if(!response || !response.result || !response.result.node || response.result.validated === false)
+            throw new Error("unexpected ledger_entry response");
+
+        return response.result.node;
+    }
+
+    private escrowRegistrationDeps(): EscrowRegistrationDeps {
+        return {
+            getClaim: (network, txid) => this.db.getEscrowPayment(network, txid),
+            claimPayment: (network, txid, escrow, info) => this.db.claimEscrowPayment(network, txid, escrow, info),
+            lockPayment: (network, txid, lockMs) => this.db.lockEscrowPayment(network, txid, lockMs),
+            unlockPayment: (network, txid, registered) => this.db.unlockEscrowPayment(network, txid, registered),
+            lookupEscrow: (escrow) => this.getEscrowFromLedger(escrow),
+            escrowExists: async (escrow) => {
+                let result:any = await this.escrowExists(escrow);
+                return result != null && result.success === true;
+            },
+            addEscrow: async (escrow, finishafter) => {
+                let result:any = await this.addEscrow({account: escrow.account, sequence: escrow.sequence, finishafter: finishafter, testnet: escrow.testnet});
+                return result != null && result.success === true;
+            },
+            sleep: (ms) => new Promise<void>(resolve => setTimeout(resolve, ms))
+        };
+    }
+
+    //escrow auto release: checks the fee payment of a signed payment payload and registers the escrow from its custom_meta.blob with the transaction executor.
+    //Used by the frontend call and by the webhook for the same payload, so it can be called any number of times for one payment.
+    async registerEscrowForPayment(payloadInfo: XummTypes.XummGetPayloadResponse): Promise<EscrowRegistration> {
+        let account:string = payloadInfo.response.account;
+
+        //security: the payment has to be the fee payment of the service (application, price and destination account are taken from the server configuration only)
+        if(!(await this.isEscrowServicePayment(payloadInfo)))
+            return {success: false, retryable: false, testnet: false, reason: "payment_mismatch", message: "Your payment does not match the required destination account or amount. Auto Release could not be enabled!"};
+
+        let txResult:TransactionValidation = await this.validateTransactionOnLedger(payloadInfo);
+
+        if(!txResult)
+            return {success: false, retryable: true, testnet: false, reason: "not_verified", message: "Your transaction could not be verified!"};
+
+        if(!payloadInfo.custom_meta || !payloadInfo.custom_meta.blob)
+            return {success: false, retryable: false, testnet: txResult.testnet, reason: "no_escrow", message: "The transaction could not be matched to an escrow. Please contact the website owner if you think that is wrong!"};
+
+        txResult.account = account;
+        let escrow:any = payloadInfo.custom_meta.blob;
+
+        if(!(txResult.success && txResult.account == escrow.account && ((txResult.testnet == escrow.testnet) || (escrow.testnet && !txResult.testnet))))
+            //a payment which could not be validated (yet) ends here too, so this can be tried again
+            return {success: false, retryable: !txResult.success, testnet: txResult.testnet, reason: (txResult.success ? "account_or_network" : "payment_not_validated"), message: "The escrow account does not equal the payment account or you submitted the transaction on a different network (Main/Test)."};
+
+        if(!isValidEscrowReference(escrow))
+            return {success: false, retryable: false, testnet: txResult.testnet, reason: "no_escrow", message: "The transaction could not be matched to an escrow. Please contact the website owner if you think that is wrong!"};
+
+        let escrowReference:EscrowReference = {account: escrow.account, sequence: escrow.sequence, testnet: escrow.testnet};
+        let result:EscrowRegistrationResult;
+
+        try {
+            result = await registerPaidEscrow(this.escrowRegistrationDeps(), {
+                network: txResult.testnet ? "XAHAUTESTNET" : "XAHAU",
+                txid: txResult.txid,
+                escrow: escrowReference,
+                info: {payloadId: payloadInfo.meta.uuid, applicationId: payloadInfo.application.uuidv4}
+            });
+        } catch(err) {
+            //database, ledger node or executor not available: nothing is assumed, the caller can try again
+            console.log("ERROR registerEscrowForPayment: " + clean(err && err.message ? err.message : err));
+            return {success: false, retryable: true, testnet: txResult.testnet, reason: "not_available", message: "Your escrow could not be verified right now. Please try again in a moment!"};
+        }
+
+        switch(result.status) {
+            case 'registered':
+            case 'already_registered':
+                return {success: true, retryable: false, testnet: txResult.testnet, reason: result.status, txResult: txResult};
+            case 'payment_used':
+                alertLog("escrow auto release: payment " + txResult.txid + " is already used for another escrow. Refused for escrow " + escrowReference.account + ":" + escrowReference.sequence);
+                return {success: false, retryable: false, testnet: txResult.testnet, reason: result.status, message: "This payment was already used to enable Auto Release for another escrow."};
+            case 'escrow_invalid':
+                return {success: false, retryable: false, testnet: txResult.testnet, reason: result.status + (result.reason ? " (" + result.reason + ")" : ""), message: "The escrow could not be found on the ledger or it has no release date. Auto Release could not be enabled!"};
+            case 'store_failed':
+                return {success: false, retryable: true, testnet: txResult.testnet, reason: result.status, message: "Escrow could not be stored. Please contact the website owner!"};
+            default:
+                return {success: false, retryable: true, testnet: txResult.testnet, reason: result.status, message: "Your escrow could not be verified right now. Please try again in a moment!"};
         }
     }
 
@@ -531,7 +658,7 @@ export class Special {
     async addEscrow(escrow: any): Promise<any> {
         //console.log("add escrow: account: " + JSON.stringify(escrow));
 
-        //escrow data comes from the client supplied custom_meta.blob -> validate it and only forward the known fields
+        //the escrow reference comes from the client supplied custom_meta.blob, the release time from the ledger (see registerEscrowForPayment) -> validate it and only forward the known fields
         if(!isValidEscrowReference(escrow) || !(typeof escrow.finishafter === 'string' || typeof escrow.finishafter === 'number'))
             throw "invalid escrow data";
 
