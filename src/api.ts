@@ -10,7 +10,7 @@ import { XummGetPayloadResponse } from 'xumm-sdk/dist/src/types';
 import * as crypto from 'crypto';
 import * as net from 'net';
 import { safeEqual, fetchPublicHttpsJson, RequestNotAllowedError, getOwnValue, validateXappRelayBody } from './util/security';
-import { alertLog, clean } from './util/logging';
+import { alertLog, clean, errorCode } from './util/logging';
 import { createRedisClient } from './util/redisClient';
 
 require('log-timestamp');
@@ -985,7 +985,8 @@ export async function registerRoutes(fastify, opts, next) {
                 return reply.code(400).send('URL not allowed. Please provide a public https URL');
             }
 
-            console.log("ERROR '/api/tools/unlchecker/': " + (err && err.message ? err.message : JSON.stringify(err)));
+            //only a code is logged: the message of the error contains the url which was sent by the client
+            console.log("ERROR '/api/tools/unlchecker/': the given url could not be loaded. Code: " + errorCode(err));
             return { success : false, error: true, message: 'Something went wrong. Please check your request'};
         }
     });

@@ -250,13 +250,13 @@ export async function fetchPublicHttpsJson(input: any, timeoutMs: number = 5000,
         if(response.status >= 300 && response.status < 400) {
             const location = response.headers.get('location');
             if(!location)
-                throw new Error("redirect without location");
+                throw Object.assign(new Error("redirect without location"), {code: "REDIRECT_WITHOUT_LOCATION"});
 
             current = new URL(location, url).toString();
         } else if(response.ok) {
             return await response.json();
         } else {
-            throw new Error("unexpected response status " + response.status);
+            throw Object.assign(new Error("unexpected response status " + response.status), {code: "HTTP_STATUS_" + response.status});
         }
     }
 
