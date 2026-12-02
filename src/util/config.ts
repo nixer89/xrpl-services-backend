@@ -1,4 +1,5 @@
 import * as net from 'net';
+import { CLOUDFLARE_IP_RANGES_DEFAULT, parseIpRange } from './ipRanges';
 
 export const XUMM_API_URL = process.env.XUMM_API_URL || 'https://xumm.app/api/v1/platform/';
 export const BITHOMP_API_TOKEN = process.env.BITHOMP_API_TOKEN;
@@ -54,8 +55,14 @@ export const ENFORCE_CONFIGURED_PAYMENT_DESTINATION = process.env.ENFORCE_CONFIG
 export const REQUIRE_HTTPS_ORIGINS = process.env.REQUIRE_HTTPS_ORIGINS === "true";
 export const HTTP_ORIGIN_EXCEPTIONS = splitList(process.env.HTTP_ORIGIN_EXCEPTIONS);
 
-//addresses (comma separated) of reverse proxies which are allowed to tell the client address via 'cf-connecting-ip' / 'x-real-ip'. Loopback is always trusted
+//client address (key of the rate limits, address / country of a payer), see getClientInfo in util/security.ts:
+//TRUSTED_PROXIES: addresses (comma separated) of reverse proxies which tell the address that connected to them in 'x-real-ip'. Loopback is always trusted.
+//The reverse proxy has to set that header itself for every request (nginx: proxy_set_header X-Real-IP $remote_addr)
 export const TRUSTED_PROXIES = splitList(process.env.TRUSTED_PROXIES);
+//CLOUDFLARE_IP_RANGES: address ranges (comma separated, CIDR notation) of Cloudflare. 'cf-connecting-ip' and 'cf-ipcountry' are only used for requests
+//which reached the reverse proxy from one of these ranges. Not set: the ranges which Cloudflare publishes (list in util/ipRanges.ts).
+//Set to an empty value: these two headers are never used
+export const CLOUDFLARE_IP_RANGES = process.env.CLOUDFLARE_IP_RANGES !== undefined ? splitList(process.env.CLOUDFLARE_IP_RANGES) : CLOUDFLARE_IP_RANGES_DEFAULT;
 
 //rate limits: requests per minute and client address. All routes without an own limit share RATE_LIMIT_GLOBAL_MAX, every route with an own limit has an own counter
 export const RATE_LIMIT_NAMESPACE = process.env.RATE_LIMIT_NAMESPACE || 'xahau-services-backend-rl-';
@@ -173,6 +180,11 @@ export function validateConfig(): string[] {
             errors.push("TRUSTED_PROXIES: '" + TRUSTED_PROXIES[i] + "' is not an ip address");
     }
 
+    for(let i = 0; i < CLOUDFLARE_IP_RANGES.length; i++) {
+        if(!parseIpRange(CLOUDFLARE_IP_RANGES[i]))
+            errors.push("CLOUDFLARE_IP_RANGES: '" + CLOUDFLARE_IP_RANGES[i] + "' is not an address range (expected format: 203.0.113.0/24 or 2001:db8::/32)");
+    }
+
     for(let i = 0; i < RATE_LIMIT_SETTINGS.length; i++) {
         let value:string = process.env[RATE_LIMIT_SETTINGS[i]];
 
@@ -218,6 +230,9 @@ export function configWarnings(): string[] {
     if(!isLoopbackHost(SERVER_HOST))
         warnings.push("SERVER_HOST is " + SERVER_HOST + ": the server accepts connections from other machines. Make sure only the reverse proxy can reach port " + SERVER_PORT
             + ". Recommended with a reverse proxy on the same host: SERVER_HOST=127.0.0.1 (needs a full stop and start of all workers, not a rolling reload)");
+
+    if(CLOUDFLARE_IP_RANGES.length == 0)
+        warnings.push("CLOUDFLARE_IP_RANGES is empty: the headers 'cf-connecting-ip' and 'cf-ipcountry' are never used. The client address is the one the reverse proxy tells in 'x-real-ip'");
 
     if(ESCROW_SERVICE_ORIGINS.length == 0)
         warnings.push("ESCROW_SERVICE_ORIGINS is empty: no application can register an escrow for the auto release service");

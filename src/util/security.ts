@@ -154,24 +154,21 @@ export function isLoopbackAddress(ip: string): boolean {
     return family === 4 ? loopbackAddresses.check(ip, 'ipv4') : (family === 6 ? loopbackAddresses.check(ip, 'ipv6') : false);
 }
 
-//true if the headers which tell the client address ('cf-connecting-ip', 'x-real-ip', 'cf-ipcountry') can be used for a request from this peer:
-//only when the request was sent by the reverse proxy on this host or by one of the configured proxies
+//true if the request was sent by the reverse proxy on this host or by one of the configured proxies. Only then the headers of the request are looked at
 export function isTrustedProxy(peerAddress: any, trustedProxies: string[]): boolean {
     const peer:string = normalizeIpAddress(peerAddress);
 
     return peer.length > 0 && (isLoopbackAddress(peer) || (Array.isArray(trustedProxies) && trustedProxies.some(proxy => normalizeIpAddress(proxy) === peer)));
 }
 
+//an address from a header: one plain IPv4 / IPv6 address (no list, no zone, no port). Everything else: null
 function headerIpAddress(value: any): string {
     const address:string = normalizeIpAddress(value);
 
-    return net.isIP(address) ? address : null;
+    return /^[0-9a-fA-F:.]+$/.test(address) && net.isIP(address) ? address : null;
 }
 
-//the address of the client of a request. Used as key for the rate limits.
-//From a trusted proxy: 'cf-connecting-ip' if it is a valid address, then 'x-real-ip', then the address of the peer. From everybody else the headers
-//are ignored and the address of the peer is used, so a client which connects directly can not choose its own key.
-//a two character country code as it is sent by the reverse proxy ('cf-ipcountry': ISO 3166-1 alpha-2, 'XX' = unknown, 'T1' = Tor). Everything else: null
+//a two character country code as it is sent by Cloudflare ('cf-ipcountry': ISO 3166-1 alpha-2, 'XX' = unknown, 'T1' = Tor). Everything else: null
 export function parseCountryCode(value: any): string {
     if(typeof value !== 'string')
         return null;
@@ -181,25 +178,39 @@ export function parseCountryCode(value: any): string {
     return /^[A-Z][A-Z0-9]$/.test(code) ? code : null;
 }
 
-//the country of the client, taken from the 'cf-ipcountry' header. Only used when the request comes from a trusted reverse proxy, null otherwise
-export function getClientCountry(peerAddress: any, headers: any, trustedProxies: string[]): string {
-    if(!headers || !isTrustedProxy(peerAddress, trustedProxies))
-        return null;
-
-    return parseCountryCode(headers['cf-ipcountry']);
+export interface ClientInfo {
+    //the address of the client. It is the key of the rate limits and the address which is stored as address of a payer
+    address: string,
+    //country of the client as told by Cloudflare, null if it is not known
+    country: string,
+    //the request reached the reverse proxy from an address of Cloudflare
+    viaCloudflare: boolean,
+    //the request came from a trusted reverse proxy which did not tell the address which connected to it (no valid 'x-real-ip')
+    proxyWithoutAddress: boolean
 }
 
-export function getClientAddress(peerAddress: any, headers: any, trustedProxies: string[]): string {
+//address and country of the client of a request. A client must not be able to choose them, no matter how it reaches the server:
+// - the request does not come from a trusted reverse proxy (loopback or trustedProxies): the address of the peer counts, all headers are ignored
+// - it comes from a trusted reverse proxy: the proxy tells the address which connected to it in 'x-real-ip'
+//    - that address belongs to Cloudflare (isCloudflareAddress): the client is the one Cloudflare tells in 'cf-connecting-ip', its country the one in 'cf-ipcountry'
+//    - any other address: that address is the client. 'cf-connecting-ip' and 'cf-ipcountry' were set by the client itself and are ignored
+//    - no valid 'x-real-ip': the address of the peer counts (all such requests are one client)
+export function getClientInfo(peerAddress: any, headers: any, trustedProxies: string[], isCloudflareAddress: (address: string) => boolean): ClientInfo {
     const peer:string = normalizeIpAddress(peerAddress);
+    const peerOrUnknown:string = peer.length > 0 ? peer : 'unknown';
 
-    if(headers && isTrustedProxy(peer, trustedProxies)) {
-        const fromHeader:string = headerIpAddress(headers['cf-connecting-ip']) || headerIpAddress(headers['x-real-ip']);
+    if(!headers || !isTrustedProxy(peer, trustedProxies))
+        return {address: peerOrUnknown, country: null, viaCloudflare: false, proxyWithoutAddress: false};
 
-        if(fromHeader)
-            return fromHeader;
-    }
+    const connectingAddress:string = headerIpAddress(headers['x-real-ip']);
 
-    return peer.length > 0 ? peer : 'unknown';
+    if(!connectingAddress)
+        return {address: peerOrUnknown, country: null, viaCloudflare: false, proxyWithoutAddress: true};
+
+    if(typeof isCloudflareAddress === 'function' && isCloudflareAddress(connectingAddress) === true)
+        return {address: headerIpAddress(headers['cf-connecting-ip']) || connectingAddress, country: parseCountryCode(headers['cf-ipcountry']), viaCloudflare: true, proxyWithoutAddress: false};
+
+    return {address: connectingAddress, country: null, viaCloudflare: false, proxyWithoutAddress: false};
 }
 
 const blockedV4 = new net.BlockList();

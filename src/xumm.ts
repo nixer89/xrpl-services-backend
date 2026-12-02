@@ -3,7 +3,8 @@ import * as config from './util/config';
 import * as DB from './db';
 import { XummTypes } from 'xumm-sdk';
 import { GenericBackendPostRequestOptions, AllowedOrigins } from './util/types';
-import { getValueForReferer, getClientAddress, getClientCountry } from './util/security';
+import { getValueForReferer, ClientInfo } from './util/security';
+import { getRequestClient } from './util/clientAddress';
 import { clean, errorCode, redactedLog } from './util/logging';
 
 require('log-timestamp');
@@ -159,12 +160,12 @@ export class Xumm {
 
                 //console.log("request headers: " + JSON.stringify(req.headers));
 
-                //address and country of the payer. The headers 'cf-connecting-ip' / 'x-real-ip' / 'cf-ipcountry' are only used when the request
-                //comes from a trusted reverse proxy (loopback or TRUSTED_PROXIES, see util/security.ts). From any other sender the socket address counts and there is no country
-                let peerAddress:string = req.socket ? req.socket.remoteAddress : (req.raw && req.raw.socket ? req.raw.socket.remoteAddress : req.ip);
+                //address and country of the payer: the same client address as for the rate limits. The headers of Cloudflare are only used
+                //for requests which really came through Cloudflare, for all others there is no country (see getClientInfo in util/security.ts)
+                let client:ClientInfo = getRequestClient(req);
 
-                let ip:string = getClientAddress(peerAddress, req.headers, config.TRUSTED_PROXIES);
-                let countryCode:string = getClientCountry(peerAddress, req.headers, config.TRUSTED_PROXIES);
+                let ip:string = client.address;
+                let countryCode:string = client.country;
 
                 if(!payload.custom_meta)
                     payload.custom_meta = {};
