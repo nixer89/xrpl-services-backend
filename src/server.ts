@@ -6,6 +6,7 @@ import * as scheduler from 'node-schedule';
 import * as fs from 'fs';
 import pino from 'pino';
 import { isOriginAllowed, safeEqual } from './util/security';
+import { alertLog, clean } from './util/logging';
 
 require('log-timestamp');
 
@@ -21,6 +22,36 @@ const redis = new Redis({
 let mongo = new DB.DB();
 let xummBackend:Xumm.Xumm = new Xumm.Xumm();
 let allowedOrigins:string[];
+
+//a request was rejected by a rate limit: ALERT line with origin, route and client address.
+//At most one line per client and route per minute, so a client which keeps running into a limit does not flood the log
+const lastRateLimitAlerts:Map<string, number> = new Map();
+
+function logRateLimitAlert(req: any, clientAddress: any) {
+  try {
+    let route:string = (req.method || '') + ' ' + (req.routeOptions && req.routeOptions.url ? req.routeOptions.url : 'unknown route');
+    let alertKey:string = clean(clientAddress, 100) + '|' + route;
+    let now:number = Date.now();
+
+    if(lastRateLimitAlerts.size > 10000) {
+      lastRateLimitAlerts.forEach((time, key) => {
+        if(now - time > 60000)
+          lastRateLimitAlerts.delete(key);
+      });
+
+      //still too many different clients: start again
+      if(lastRateLimitAlerts.size > 10000)
+        lastRateLimitAlerts.clear();
+    }
+
+    if(!lastRateLimitAlerts.has(alertKey) || now - lastRateLimitAlerts.get(alertKey) > 60000) {
+      lastRateLimitAlerts.set(alertKey, now);
+      alertLog("rate limit hit. origin: " + clean(req.headers ? req.headers.origin : null, 200) + " route: " + clean(route, 200) + " client: " + clean(clientAddress, 100));
+    }
+  } catch(err) {
+    //logging must never break the response
+  }
+}
 
 // Run the server!
 const start = async () => {
@@ -68,14 +99,16 @@ const start = async () => {
     });
 
     await fastify.setErrorHandler(function (error, req, reply) {
-      if (reply.statusCode === 429) {
+      //the status code of an error is set on the reply after this handler has run, so the error has to be checked too
+      if (reply.statusCode === 429 || (error && error.statusCode === 429)) {
 
         let ip = req.headers['x-real-ip'] // nginx
               || req.headers['x-client-ip'] // apache
               || req.headers['x-forwarded-for'] // use this only if you trust the header
               || req.ip // fallback to default
 
-        console.log("RATE LIMIT HIT BY: " + ip);
+        console.log("RATE LIMIT HIT BY: " + clean(ip, 100));
+        logRateLimitAlert(req, ip);
         
         error.message = 'You are generating too many transactions in a short period of time. Please calm down and try again later :-)'
       }
