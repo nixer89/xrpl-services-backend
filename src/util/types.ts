@@ -37,7 +37,9 @@ export interface EscrowRegistration {
     testnet: boolean,
     reason: string,
     message?: string,
-    txResult?: TransactionValidation
+    txResult?: TransactionValidation,
+    //true if the payment is stored (EscrowPaymentCollection): a registration which did not work yet is tried again by the sweep
+    stored?: boolean
 }
 
 export interface AllowedOrigins {
@@ -126,5 +128,13 @@ export interface EscrowPaymentCollection {
     applicationId?: string,
     created: Date,
     lockedUntil?: Date,
-    registered?: Date
+    //set when the escrow was registered with the executor. An entry without 'registered' and without 'abandoned' is pending (see the sweep in util/escrowService.ts)
+    registered?: Date,
+    //set when the registration was given up
+    abandoned?: Date,
+    abandonedReason?: string,
+    //attempts of the sweep
+    attempts?: number,
+    lastAttempt?: Date,
+    lastResult?: string
 }

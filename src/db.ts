@@ -618,9 +618,16 @@ export class DB {
         return this.escrowPaymentCollection.findOne({network: network, txid: txid});
     }
 
-    //stores the escrow for a payment if the payment has none yet. Returns the stored document: the new one, or the one which was there before
+    //stores the escrow for a payment if the payment has none yet. Returns the stored document: the new one, or the one which was there before.
+    //A new document has no 'registered' and no 'abandoned': it is pending and found by findPendingEscrowPayments until one of them is set
     async claimEscrowPayment(network: string, txid: string, escrow: {account: string, sequence: number, testnet: boolean}, info: any): Promise<EscrowPaymentCollection> {
         await this.ensureEscrowPaymentIndex();
+
+        //the same payment is handled several times (webhook, frontend, sweep): most calls find the document
+        let existing:EscrowPaymentCollection = await this.escrowPaymentCollection.findOne({network: network, txid: txid});
+
+        if(existing)
+            return existing;
 
         try {
             await this.escrowPaymentCollection.updateOne({network: network, txid: txid}, {
@@ -660,6 +667,35 @@ export class DB {
             update.$set = { registered: new Date() };
 
         await this.escrowPaymentCollection.updateOne({network: network, txid: txid}, update);
+    }
+
+    //the payments which were stored before the given time and are neither registered nor given up. The ones which were not tried for the longest time come first
+    async findPendingEscrowPayments(createdBefore: Date, limit: number): Promise<EscrowPaymentCollection[]> {
+        return this.escrowPaymentCollection.find({registered: {$exists: false}, abandoned: {$exists: false}, created: {$lt: createdBefore}}).sort({lastAttempt: 1, created: 1}).limit(limit).toArray();
+    }
+
+    //marks a pending payment as tried now. Only one caller gets true for a payment between notAttemptedSince and now
+    async takeEscrowPaymentForAttempt(network: string, txid: string, notAttemptedSince: Date, now: Date): Promise<boolean> {
+        let result = await this.escrowPaymentCollection.updateOne({network: network, txid: txid, registered: {$exists: false}, abandoned: {$exists: false},
+                $or: [{lastAttempt: {$exists: false}}, {lastAttempt: null}, {lastAttempt: {$lt: notAttemptedSince}}]}, {
+            $set: { lastAttempt: now },
+            $inc: { attempts: 1 }
+        });
+
+        return result != null && result.modifiedCount === 1;
+    }
+
+    async setEscrowPaymentResult(network: string, txid: string, lastResult: string): Promise<void> {
+        await this.escrowPaymentCollection.updateOne({network: network, txid: txid}, { $set: { lastResult: typeof lastResult === 'string' ? lastResult.substring(0, 300) : null } });
+    }
+
+    //closes a pending payment: it is not tried again. Only the one caller which closes it gets true
+    async abandonEscrowPayment(network: string, txid: string, reason: string): Promise<boolean> {
+        let result = await this.escrowPaymentCollection.updateOne({network: network, txid: txid, registered: {$exists: false}, abandoned: {$exists: false}}, {
+            $set: { abandoned: new Date(), abandonedReason: typeof reason === 'string' ? reason.substring(0, 300) : null }
+        });
+
+        return result != null && result.modifiedCount === 1;
     }
 
     async cleanupTrustlineCollection(): Promise<void> {
@@ -820,6 +856,10 @@ export class DB {
             //escrowPaymentCollection
             if(!(await this.escrowPaymentCollection.indexExists("network_1_txid_1")))
                 await this.escrowPaymentCollection.createIndex({network: 1, txid: 1}, {unique: true});
+
+            //for the sweep (pending payments: no 'registered')
+            if(!(await this.escrowPaymentCollection.indexExists("registered_1_created_1")))
+                await this.escrowPaymentCollection.createIndex({registered: 1, created: 1});
 
         } catch(err) {
             console.log("ERR creating indexes");

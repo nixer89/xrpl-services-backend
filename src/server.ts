@@ -349,6 +349,9 @@ const start = async () => {
           console.log('Error starting server:', err)
         }
 
+        //escrow auto release: paid escrows which are not registered yet are tried again by this worker
+        apiRoute.startEscrowPaymentSweep();
+
         scheduler.scheduleJob("tmpInfoTableCleanup", {minute: 5}, () => cleanupTmpInfoTable());
         scheduler.scheduleJob("trustlineTableCleanup", {minute: 1}, () => cleanupTrustlineTable());
 
