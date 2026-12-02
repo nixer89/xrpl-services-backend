@@ -399,7 +399,7 @@ export class Special {
                 alertLog("escrow auto release: payment " + txResult.txid + " is already used for another escrow. Refused for escrow " + escrowReference.account + ":" + escrowReference.sequence);
                 return {success: false, retryable: false, testnet: txResult.testnet, reason: result.status, message: "This payment was already used to enable Auto Release for another escrow."};
             case 'escrow_invalid':
-                return {success: false, retryable: false, testnet: txResult.testnet, reason: result.status + (result.reason ? " (" + result.reason + ")" : ""), message: "The escrow could not be found on the ledger or it has no release date. Auto Release could not be enabled!"};
+                return {success: false, retryable: false, testnet: txResult.testnet, reason: result.status + (result.reason ? " (" + result.reason + ")" : ""), message: "The escrow could not be found on the ledger, it has no release date or it has a condition. Auto Release could not be enabled!"};
             case 'store_failed':
                 return {success: false, retryable: true, testnet: txResult.testnet, reason: result.status, message: "Escrow could not be stored. Please contact the website owner!"};
             default:
