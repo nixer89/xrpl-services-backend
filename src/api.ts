@@ -9,7 +9,7 @@ import { AllowedOrigins, EscrowRegistration, GenericBackendPostRequestOptions, T
 import { XummGetPayloadResponse } from 'xumm-sdk/dist/src/types';
 import * as crypto from 'crypto';
 import * as net from 'net';
-import { safeEqual, fetchPublicHttpsJson, RequestNotAllowedError, getOwnValue } from './util/security';
+import { safeEqual, fetchPublicHttpsJson, RequestNotAllowedError, getOwnValue, validateXappRelayBody } from './util/security';
 import { clean } from './util/logging';
 
 require('log-timestamp');
@@ -221,6 +221,9 @@ export async function registerRoutes(fastify, opts, next) {
         //console.log("body: " + JSON.stringify(request.body));
         if(!request.body || typeof request.body.user_token !== 'string' || !request.body.user_token || !request.body.subtitle)
             reply.code(400).send('Please provide a xumm user_token and subtitle. Calls without xumm user_token and subtitle are not allowed');
+        else if(validateXappRelayBody(request.body) != null)
+            //type and size of every field is checked before anything is sent to a device
+            reply.code(400).send('Invalid request: ' + validateXappRelayBody(request.body));
         else {
             //try parsing the user agent when unknown to determine if web or app
             try {
@@ -259,6 +262,9 @@ export async function registerRoutes(fastify, opts, next) {
         //console.log("body: " + JSON.stringify(request.body));
         if(!request.body || typeof request.body.user_token !== 'string' || !request.body.user_token || !request.body.subtitle)
             reply.code(400).send('Please provide a xumm user_token and subtitle. Calls without xumm user_token and subtitle are not allowed');
+        else if(validateXappRelayBody(request.body) != null)
+            //type and size of every field is checked before anything is sent to a device
+            reply.code(400).send('Invalid request: ' + validateXappRelayBody(request.body));
         else {
             //try parsing the user agent when unknown to determine if web or app
             try {
