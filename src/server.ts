@@ -10,6 +10,17 @@ import { createRedisClient } from './util/redisClient';
 
 require('log-timestamp');
 
+//a rejected promise which nobody handles is reported and does not stop the server
+process.on('unhandledRejection', (reason:any) => {
+  alertLog("unhandled promise rejection: " + clean(reason && reason.stack ? reason.stack : reason, 1000));
+});
+
+process.on('uncaughtException', (err:any) => {
+  //the state of the process is unknown after an uncaught exception: report and stop (the process manager starts the server again)
+  alertLog("uncaught exception, server is stopping: " + clean(err && err.stack ? err.stack : err, 1000));
+  setTimeout(() => process.exit(1), 1000);
+});
+
 const rateLimit = require('@fastify/rate-limit');
 
 //REDIS_URL or DB_IP (+ REDIS_PASSWORD), see util/redisClient

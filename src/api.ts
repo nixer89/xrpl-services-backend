@@ -1426,6 +1426,9 @@ let taxRates:any = {
     "SK": "55499"
 }
 
+//every call to the sevDesk API ends after this time, so a request which hangs does not keep the handling of a payment open forever
+const SEVDESK_TIMEOUT_MS = 15000;
+
 async function sendToSevDesk(date: Date, hash: string, ip: string, xrp: number, eur: number, exchangerate: number, countryCode: string, account: string, purpose: string) {
 
     //acc type id deutschland: 26
@@ -1464,7 +1467,7 @@ async function sendToSevDesk(date: Date, hash: string, ip: string, xrp: number, 
             //console.log("EU TAX");
             let taxSetId = taxRates[euCountryCode];
             //get tax set
-            let result = await fetch.default("https://my.sevdesk.de/api/v1/TaxSet", {headers: {"Authorization": config.SEVDESK_TOKEN, "content-type": "application/json", "Origin": "XRPL"}});
+            let result = await fetch.default("https://my.sevdesk.de/api/v1/TaxSet", {headers: {"Authorization": config.SEVDESK_TOKEN, "content-type": "application/json", "Origin": "XRPL"}, timeout: SEVDESK_TIMEOUT_MS});
 
             if(result && result.ok) {
                 let jsonResult = await result.json();
@@ -1495,7 +1498,7 @@ async function sendToSevDesk(date: Date, hash: string, ip: string, xrp: number, 
             taxType = "noteu";
             accountingType = 714094;
 
-            let result = await fetch.default("https://my.sevdesk.de/api/v1/TaxSet", {headers: {"Authorization": config.SEVDESK_TOKEN, "content-type": "application/json", "Origin": "XRPL"}});
+            let result = await fetch.default("https://my.sevdesk.de/api/v1/TaxSet", {headers: {"Authorization": config.SEVDESK_TOKEN, "content-type": "application/json", "Origin": "XRPL"}, timeout: SEVDESK_TIMEOUT_MS});
 
             if(result && result.ok) {
                 let jsonResult = await result.json();
@@ -1565,7 +1568,7 @@ async function sendToSevDesk(date: Date, hash: string, ip: string, xrp: number, 
     if(config.IMPORT_SEVDESK === "true") {
 
         //chec if we already have a voucher for this transaction
-        let checkResult = await fetch.default("https://my.sevdesk.de/api/v1/Voucher?descriptionLike="+hash+"&creditDebit=D", {headers: {"Authorization": config.SEVDESK_TOKEN, "content-type": "application/json", "Origin": "XRPL"}, method: "GET"});
+        let checkResult = await fetch.default("https://my.sevdesk.de/api/v1/Voucher?descriptionLike="+encodeURIComponent(hash)+"&creditDebit=D", {headers: {"Authorization": config.SEVDESK_TOKEN, "content-type": "application/json", "Origin": "XRPL"}, method: "GET", timeout: SEVDESK_TIMEOUT_MS});
 
         let checkResultJson = await checkResult.json();
 
@@ -1635,7 +1638,7 @@ async function sendToSevDesk(date: Date, hash: string, ip: string, xrp: number, 
             }
 
 
-            let result = await fetch.default("https://my.sevdesk.de/api/v1/Voucher/Factory/saveVoucher", {headers: {"Authorization": config.SEVDESK_TOKEN, "content-type": "application/json", "Origin": "XRPL"}, method: "POST", body: JSON.stringify(beleg)});
+            let result = await fetch.default("https://my.sevdesk.de/api/v1/Voucher/Factory/saveVoucher", {headers: {"Authorization": config.SEVDESK_TOKEN, "content-type": "application/json", "Origin": "XRPL"}, method: "POST", body: JSON.stringify(beleg), timeout: SEVDESK_TIMEOUT_MS});
             
             let resultJson = await result.json();
             //console.log("result: " + JSON.stringify(resultJson));
@@ -1660,7 +1663,7 @@ async function sendToSevDesk(date: Date, hash: string, ip: string, xrp: number, 
             }
 
             //store booking
-            let bookResult = await fetch.default("https://my.sevdesk.de/api/v1/Voucher/"+voucherId+"/bookAmount",{headers: {"Authorization":config.SEVDESK_TOKEN, "content-type": "application/json", "Origin": "XRPL"}, method: "PUT", body: JSON.stringify(booking)});
+            let bookResult = await fetch.default("https://my.sevdesk.de/api/v1/Voucher/"+encodeURIComponent(voucherId)+"/bookAmount",{headers: {"Authorization":config.SEVDESK_TOKEN, "content-type": "application/json", "Origin": "XRPL"}, method: "PUT", body: JSON.stringify(booking), timeout: SEVDESK_TIMEOUT_MS});
 
             let bookResultJson = await bookResult.json();
             //no dump of the answer in the log (it contains the booking data): only whether it worked
