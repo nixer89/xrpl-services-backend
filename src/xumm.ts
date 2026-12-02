@@ -3,6 +3,7 @@ import * as config from './util/config';
 import * as DB from './db';
 import { XummTypes } from 'xumm-sdk';
 import { GenericBackendPostRequestOptions, AllowedOrigins } from './util/types';
+import { getValueForReferer } from './util/security';
 
 require('log-timestamp');
 
@@ -379,37 +380,24 @@ export class Xumm {
         //for payments -> set destination account in backend
         if(payload.txjson && payload.txjson.TransactionType && payload.txjson.TransactionType.trim().toLowerCase() === 'payment' && (!options || (!options.issuing && !options.isRawTrx))) {
 
+            //the maps are only read with own property lookups: referer and origin come from the client
             if(originProperties.destinationAccount) {
-                if(originProperties.destinationAccount[referer]) {
-                    payload.txjson.Destination = originProperties.destinationAccount[referer].account;
-                    if(originProperties.destinationAccount[referer].tag && Number.isInteger(originProperties.destinationAccount[referer].tag))
-                        payload.txjson.DestinationTag = originProperties.destinationAccount[referer].tag;
-                    else
-                        delete payload.txjson.DestinationTag;
+                let destination:any = getValueForReferer(originProperties.destinationAccount, referer, origin);
 
-                } else if(originProperties.destinationAccount[origin+'/*']) {
-                    payload.txjson.Destination = originProperties.destinationAccount[origin+'/*'].account;
-                    if(originProperties.destinationAccount[origin+'/*'].tag && Number.isInteger(originProperties.destinationAccount[origin+'/*'].tag))
-                        payload.txjson.DestinationTag = originProperties.destinationAccount[origin+'/*'].tag;
-                    else
-                        delete payload.txjson.DestinationTag;
-
-                } else if(originProperties.destinationAccount['*']) {
-                    payload.txjson.Destination = originProperties.destinationAccount['*'].account;
-                    if(originProperties.destinationAccount['*'].tag && Number.isInteger(originProperties.destinationAccount['*'].tag))
-                        payload.txjson.DestinationTag = originProperties.destinationAccount['*'].tag;
+                if(destination) {
+                    payload.txjson.Destination = destination.account;
+                    if(destination.tag && Number.isInteger(destination.tag))
+                        payload.txjson.DestinationTag = destination.tag;
                     else
                         delete payload.txjson.DestinationTag;
                 }
             }
             
             if(originProperties.fixAmount) {
-                if(originProperties.fixAmount[referer])
-                    payload.txjson.Amount = originProperties.fixAmount[referer];
-                else if(originProperties.fixAmount[origin+'/*'])
-                    payload.txjson.Amount = originProperties.fixAmount[origin+'/*'];
-                else if(originProperties.fixAmount['*'])
-                    payload.txjson.Amount = originProperties.fixAmount['*'];
+                let fixAmount:any = getValueForReferer(originProperties.fixAmount, referer, origin);
+
+                if(fixAmount)
+                    payload.txjson.Amount = fixAmount;
             }
         } else if(payload.txjson && 'AccountDelete' === payload.txjson.TransactionType) {
             payload.txjson.Fee = "200000";

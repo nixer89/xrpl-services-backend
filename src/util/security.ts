@@ -50,6 +50,20 @@ export function isValidEscrowReference(escrow: any): boolean {
         && typeof escrow.testnet === 'boolean';
 }
 
+//value of an own property of an object. Keys which come from a client (referer, origin, ...) never reach the prototype chain this way
+export function getOwnValue(map: any, key: any): any {
+    if(map == null || typeof map !== 'object' || typeof key !== 'string')
+        return undefined;
+
+    return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
+}
+
+//lookup in a configuration map of the AllowedOrigins collection (destinationAccount, fixAmount, payloadValidationTimeframe).
+//The keys of these maps are: the full referer url, '<origin>/*' or '*'. The first entry (in this order) which has a value is returned.
+export function getValueForReferer(map: any, referer: any, origin: any): any {
+    return getOwnValue(map, referer) || getOwnValue(map, origin + '/*') || getOwnValue(map, '*') || undefined;
+}
+
 const blockedV4 = new net.BlockList();
 blockedV4.addSubnet('0.0.0.0', 8, 'ipv4');
 blockedV4.addSubnet('10.0.0.0', 8, 'ipv4');

@@ -1,6 +1,8 @@
 import { MongoClient, Collection } from 'mongodb';
 import { AllowedOrigins, ApplicationApiKeys, UserIdCollection, FrontendIdPayloadCollection, XummIdPayloadCollection, XrplAccountPayloadCollection, StatisticsCollection, TrustSetCollection, TransactionSevdeskCollection, EscrowPaymentCollection } from './util/types';
 
+import { getOwnValue } from './util/security';
+
 require('log-timestamp');
 
 export class DB {
@@ -520,10 +522,10 @@ export class DB {
     getPayloadArrayForType(dbEntry:any, payloadType: string): string[] {
         let payloadTypeLC = ((payloadType && payloadType.trim().length > 0) ? payloadType.trim().toLowerCase() : "others");
 
-        if(dbEntry[payloadTypeLC])
-            return dbEntry[payloadTypeLC];
-        else
-            return [];
+        //the payload type can come from a client: only own properties which hold a list are returned
+        let payloadIds:any = getOwnValue(dbEntry, payloadTypeLC);
+
+        return Array.isArray(payloadIds) ? payloadIds : [];
     }
 
     async addTrustlineToDb(issuer:string, currency:string, sourceAccount: string) {
