@@ -7,6 +7,7 @@ import pino from 'pino';
 import { isOriginAllowed, safeEqual, getClientAddress, filterAllowedOrigins, isHeadRequestToApi } from './util/security';
 import { alertLog, clean } from './util/logging';
 import { createRedisClient } from './util/redisClient';
+import { watchCommandErrors } from './util/redisWatch';
 
 require('log-timestamp');
 
@@ -32,14 +33,27 @@ const redis = createRedisClient({
   enableOfflineQueue: false
 })
 
-//rate limits are not applied while redis is not available (skipOnError). That must not go unnoticed: one ALERT line per minute
+//rate limits are not applied while the store (redis) does not work (skipOnError). That must not go unnoticed: one ALERT line per minute
+// - for connection problems (error event of the connection, or a command which fails while the connection is not ready)
+// - for a command of the rate limit store which fails although the connection is up (see watchCommandErrors below)
 let lastRedisAlert:number = 0;
-redis.on('error', (err) => {
-  if(Date.now() - lastRedisAlert > 60000) {
-    lastRedisAlert = Date.now();
+let lastRedisCommandAlert:number = 0;
+
+function redisAlert(err: any, commandName?: string) {
+  let now:number = Date.now();
+
+  if(commandName && redis.status === 'ready') {
+    if(now - lastRedisCommandAlert > 60000) {
+      lastRedisCommandAlert = now;
+      alertLog("redis is connected but the command '" + clean(commandName, 40) + "' of the rate limit store failed, rate limits are NOT applied: " + clean(err && err.message ? err.message : err, 300));
+    }
+  } else if(now - lastRedisAlert > 60000) {
+    lastRedisAlert = now;
     alertLog("redis is not available, rate limits are NOT applied: " + clean(err));
   }
-});
+}
+
+redis.on('error', (err) => redisAlert(err));
 
 //the origins which are accepted for requests from browsers (origin check and CORS), from the AllowedOrigins collection.
 //With REQUIRE_HTTPS_ORIGINS only https origins (and HTTP_ORIGIN_EXCEPTIONS) are used. Without it all of them are used and the others are reported
@@ -143,6 +157,10 @@ const start = async () => {
       //IPv6 clients are counted per /64 network
       keyGenerator: (req) => rateLimit.normalizeIP(getClientIp(req))
     });
+
+    //the store of the rate limiter runs these commands on the redis connection. A command which fails is reported (see redisAlert)
+    if(!watchCommandErrors(redis, ['rateLimit', 'rateLimitRead', 'rateLimitDecr'], redisAlert).includes('rateLimit'))
+      console.log("CONFIG WARNING: the commands of the rate limit store can not be watched. A store which fails is only reported for connection problems");
 
     await fastify.setErrorHandler(function (error, req, reply) {
       //the status code of an error is set on the reply after this handler has run, so the error has to be checked too
