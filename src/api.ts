@@ -10,7 +10,7 @@ import { XummGetPayloadResponse } from 'xumm-sdk/dist/src/types';
 import * as crypto from 'crypto';
 import * as net from 'net';
 import { safeEqual, fetchPublicHttpsJson, RequestNotAllowedError, getOwnValue, validateXappRelayBody } from './util/security';
-import { alertLog, clean, errorCode } from './util/logging';
+import { alertLog, clean, errorCode, redactedLog } from './util/logging';
 import { createRedisClient } from './util/redisClient';
 
 require('log-timestamp');
@@ -1351,8 +1351,8 @@ async function handlePaymentToSevdesk(payloadInfo: XummGetPayloadResponse) {
                 await sendToSevDesk(date, txhash, ip, xrp, eurAmount, exchangeRate, countryCode, account, purpose);
             } else {
                 console.log("NO COUNTRY CODE OR IP!")
-                console.log("IP: " + ip);
-                console.log("COUNTRYCODE: " + countryCode);
+                console.log("IP: " + (ip ? "set" : "not set"));
+                console.log("COUNTRYCODE: " + clean(countryCode, 10));
             }
             
         } else {
@@ -1656,17 +1656,19 @@ async function sendToSevDesk(date: Date, hash: string, ip: string, xrp: number, 
             let bookResult = await fetch.default("https://my.sevdesk.de/api/v1/Voucher/"+voucherId+"/bookAmount",{headers: {"Authorization":config.SEVDESK_TOKEN, "content-type": "application/json", "Origin": "Xahau"}, method: "PUT", body: JSON.stringify(booking)});
 
             let bookResultJson = await bookResult.json();
-            console.log("bookResult: " + JSON.stringify(bookResultJson));
+            //no dump of the answer in the log (it contains the booking data): only whether it worked
+            console.log("bookResult for voucher " + clean(voucherId, 40) + ": " + (bookResultJson && bookResultJson.objects ? "booked" : "NOT booked"));
 
             if(!bookResultJson || !bookResultJson.objects) {
-                throw new Error("SEVDESK bookAmount failed for voucher " + voucherId + ": " + JSON.stringify(bookResultJson));
+                throw new Error("SEVDESK bookAmount failed for voucher " + clean(voucherId, 40) + ": " + redactedLog(bookResultJson, 500));
             }
             
             await db.saveSevdeskTransaction(hash, account, ip, countryCode, xrp, eur, date);
-            console.log("SEVDESK TRANSACTION STORED: - IP: " + ip + " - countryCode: " + countryCode + " - TaxRate: " + taxRate + " - XAH: " + xrp + " - EUR: " + eur + " - date: " + date.toLocaleString() + " - HASH: " + hash);
+            //the address of the payer is stored in the database, but not written to the log
+            console.log("SEVDESK TRANSACTION STORED: - countryCode: " + clean(countryCode, 10) + " - TaxRate: " + taxRate + " - XAH: " + xrp + " - EUR: " + eur + " - date: " + date.toLocaleString() + " - HASH: " + clean(hash, 80));
         } else {
-            console.log("SEVDESK TRANSACTION ALREADY EXISTS! - HASH: " + hash);
-            console.log("RESULT: " + JSON.stringify(checkResultJson));
+            console.log("SEVDESK TRANSACTION ALREADY EXISTS! - HASH: " + clean(hash, 80));
+            console.log("RESULT: " + (checkResultJson && Array.isArray(checkResultJson.objects) ? checkResultJson.objects.length + " voucher(s) found" : "unexpected answer: " + redactedLog(checkResultJson, 300)));
         }
     }
   }

@@ -4,6 +4,7 @@ import * as DB from './db';
 import { XummTypes } from 'xumm-sdk';
 import { GenericBackendPostRequestOptions, AllowedOrigins } from './util/types';
 import { getValueForReferer } from './util/security';
+import { clean, errorCode, redactedLog } from './util/logging';
 
 require('log-timestamp');
 
@@ -36,7 +37,7 @@ export class Xumm {
 
     async pingXummBackend(): Promise<boolean> {
         let pingResponse = await this.callXumm(await this.db.getAppIdForOrigin(config.PING_ORIGIN), "ping", "GET");
-        console.log("[XUMM]: pingXummBackend response: " + JSON.stringify(pingResponse))
+        console.log("[XUMM]: pingXummBackend response: " + redactedLog(pingResponse, 500))
         return pingResponse && pingResponse.pong;
     }
 
@@ -349,10 +350,11 @@ export class Xumm {
                     try {
                         if(xummResponse && xummResponse.body) {
                             console.log("ERROR calling XUMM:")
-                            console.log("input params: applicationId: " + applicationId + " path: " + path + " method: " + method + " addInfo: " + addInfo);
+                            console.log("input params: applicationId: " + clean(applicationId, 60) + " path: " + this.pathForLog(path) + " method: " + method + " addInfo: " + clean(addInfo, 60) + " status: " + xummResponse.status);
 
+                            //the answer is logged without tokens / signed blobs and with a limited length
                             let bodyResponse = await xummResponse.text()
-                            console.log(JSON.stringify(bodyResponse))
+                            console.log(redactedLog(bodyResponse, 500))
                         }
                     } catch(err) {
                         //nothing to do!
@@ -365,12 +367,17 @@ export class Xumm {
                 return null;
             }
         } catch(err) {
-            console.log("ERROR: error calling xumm");
-            console.log(JSON.stringify(err));
-            console.log("input params: applicationId: " + applicationId + " path: " + path + " method: " + method+ " body: " + body);
-            console.log("xumm response: " + JSON.stringify(xummResponse));
+            //no request body and no error message in the log: the body contains the user token, the message contains the requested url
+            console.log("ERROR: error calling xumm. Code: " + errorCode(err));
+            console.log("input params: applicationId: " + clean(applicationId, 60) + " path: " + this.pathForLog(path) + " method: " + method + " addInfo: " + clean(addInfo, 60));
+            console.log("xumm response status: " + (xummResponse ? xummResponse.status : "no response"));
             return null;
         }
+    }
+
+    //the path of a Xumm API call for the log. One time tokens of xApps are not written to the log
+    private pathForLog(path: string): string {
+        return clean(typeof path === 'string' ? path.replace(/^(xapp\/ott\/).*$/, '$1[redacted]') : path, 120);
     }
 
     async adaptOriginProperties(origin: string, appId: string, payload: XummTypes.XummPostPayloadBodyJson, referer: string, options: GenericBackendPostRequestOptions): Promise<XummTypes.XummPostPayloadBodyJson> {
