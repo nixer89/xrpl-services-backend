@@ -3,7 +3,6 @@
 /dist
 /src/doc/swagger-doc.yaml.bak
 local_config.txt
-longRunners.txt
 
 # IDE - VSCode
 .vscode/*
