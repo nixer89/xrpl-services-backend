@@ -7,8 +7,8 @@ import { XummTypes } from 'xumm-sdk';
 import { TransactionValidation, EscrowRegistration } from './util/types';
 import { Client, ConnectionError } from 'xahau'
 import { isValidEscrowReference, getValueForReferer } from './util/security';
-import { EscrowReference, EscrowRegistrationDeps, EscrowRegistrationResult, matchesConfiguredPayment, matchesConfiguredPaymentForReferer, isEscrowServicePayment, registerPaidEscrow } from './util/escrowService';
-import { alertLog, clean } from './util/logging';
+import { EscrowReference, EscrowPaymentClaim, EscrowRegistrationDeps, EscrowRegistrationResult, EscrowSweepResult, matchesConfiguredPayment, matchesConfiguredPaymentForReferer, isEscrowServicePayment, registerPaidEscrow, sweepEscrowPayments } from './util/escrowService';
+import { alertLog, clean, AlertThrottle } from './util/logging';
 import { matchesExpectedTransaction, getLedgerErrorCode } from './util/ledgerTransaction';
 import { LedgerNodePool, LedgerLookup } from './util/ledgerNodes';
 //import { FormattedTransactionType, RippleAPI } from 'ripple-lib';
@@ -331,10 +331,27 @@ export class Special {
         }
     }
 
-    private escrowRegistrationDeps(): EscrowRegistrationDeps {
+    //the network a payload was submitted to (as in validateTransactionOnLedger)
+    private isTestnetPayload(payloadInfo: XummTypes.XummGetPayloadResponse): boolean {
+        return "XAHAU" != payloadInfo.response.dispatched_nodetype;
+    }
+
+    //reports about one payload which are not bound to a stored payment are written once per hour and payload (the frontend asks several times for the same payload)
+    private escrowAlerts:AlertThrottle = new AlertThrottle(60 * 60 * 1000);
+    private escrowSweepRunning:boolean = false;
+
+    //state.stored is set as soon as the payment is stored
+    private escrowRegistrationDeps(payloadInfo: XummTypes.XummGetPayloadResponse, state: {stored: boolean}): EscrowRegistrationDeps {
         return {
-            getClaim: (network, txid) => this.db.getEscrowPayment(network, txid),
-            claimPayment: (network, txid, escrow, info) => this.db.claimEscrowPayment(network, txid, escrow, info),
+            claimPayment: async (network, txid, escrow, info) => {
+                let claim:any = await this.db.claimEscrowPayment(network, txid, escrow, info);
+                state.stored = claim != null;
+                return claim;
+            },
+            validatePayment: async () => {
+                let txResult:TransactionValidation = await this.validateTransactionOnLedger(payloadInfo);
+                return txResult != null && txResult.success === true;
+            },
             lockPayment: (network, txid, lockMs) => this.db.lockEscrowPayment(network, txid, lockMs),
             unlockPayment: (network, txid, registered) => this.db.unlockEscrowPayment(network, txid, registered),
             lookupEscrow: (escrow) => this.getEscrowFromLedger(escrow),
@@ -346,68 +363,132 @@ export class Special {
                 let result:any = await this.addEscrow({account: escrow.account, sequence: escrow.sequence, finishafter: finishafter, testnet: escrow.testnet});
                 return result != null && result.success === true;
             },
+            abandonPayment: (network, txid, reason) => this.db.abandonEscrowPayment(network, txid, reason),
             sleep: (ms) => new Promise<void>(resolve => setTimeout(resolve, ms))
         };
     }
 
     //escrow auto release: checks the fee payment of a signed payment payload and registers the escrow from its custom_meta.blob with the transaction executor.
-    //Used by the frontend call and by the webhook for the same payload, so it can be called any number of times for one payment.
+    //Used by the frontend call, by the webhook and by the sweep for the same payload, so it can be called any number of times for one payment.
+    //Order: 1. the payment has to be the fee payment of the service and has to carry an escrow reference (server configuration and payload only)
+    //       2. the payment is stored with its escrow (pending). 3. ledger and executor are asked (see registerPaidEscrow).
+    //A payment which is stored and not registered at the end of this call is tried again by the sweep (sweepEscrowPayments).
     async registerEscrowForPayment(payloadInfo: XummTypes.XummGetPayloadResponse): Promise<EscrowRegistration> {
         let account:string = payloadInfo.response.account;
+        let payloadId:string = payloadInfo.meta ? payloadInfo.meta.uuid : null;
+        let applicationId:string = payloadInfo.application ? payloadInfo.application.uuidv4 : null;
+        let escrow:any = payloadInfo.custom_meta ? payloadInfo.custom_meta.blob : null;
 
         //security: the payment has to be the fee payment of the service (application, price and destination account are taken from the server configuration only)
         if(!(await this.isEscrowServicePayment(payloadInfo)))
             return {success: false, retryable: false, testnet: false, reason: "payment_mismatch", message: "Your payment does not match the required destination account or amount. Auto Release could not be enabled!"};
 
-        let txResult:TransactionValidation = await this.validateTransactionOnLedger(payloadInfo);
+        let isTestNet:boolean = this.isTestnetPayload(payloadInfo);
+        let txid:string = payloadInfo.response.txid;
 
-        if(!txResult)
-            return {success: false, retryable: true, testnet: false, reason: "not_verified", message: "Your transaction could not be verified!"};
+        if(!isValidEscrowReference(escrow)) {
+            //the fee was paid, but there is no usable escrow reference with it
+            if(escrow && escrow.account && this.escrowAlerts.shouldAlert("blob|" + payloadId))
+                alertLog("escrow auto release: fee payment received, but the escrow reference of the payload can not be used. No escrow is registered. Payload: " + clean(payloadId, 60) + " Account: " + clean(account, 60) + " Transaction: " + clean(txid, 80));
 
-        if(!payloadInfo.custom_meta || !payloadInfo.custom_meta.blob)
-            return {success: false, retryable: false, testnet: txResult.testnet, reason: "no_escrow", message: "The transaction could not be matched to an escrow. Please contact the website owner if you think that is wrong!"};
+            return {success: false, retryable: false, testnet: isTestNet, reason: "no_escrow", message: "The transaction could not be matched to an escrow. Please contact the website owner if you think that is wrong!"};
+        }
 
-        txResult.account = account;
-        let escrow:any = payloadInfo.custom_meta.blob;
-
-        if(!(txResult.success && txResult.account == escrow.account && ((txResult.testnet == escrow.testnet) || (escrow.testnet && !txResult.testnet))))
-            //a payment which could not be validated (yet) ends here too, so this can be tried again
-            return {success: false, retryable: !txResult.success, testnet: txResult.testnet, reason: (txResult.success ? "account_or_network" : "payment_not_validated"), message: "The escrow account does not equal the payment account or you submitted the transaction on a different network (Main/Test)."};
-
-        if(!isValidEscrowReference(escrow))
-            return {success: false, retryable: false, testnet: txResult.testnet, reason: "no_escrow", message: "The transaction could not be matched to an escrow. Please contact the website owner if you think that is wrong!"};
+        if(typeof txid !== 'string' || txid.length == 0)
+            //nothing to validate (yet)
+            return {success: false, retryable: true, testnet: isTestNet, reason: "payment_not_validated", message: "The escrow account does not equal the payment account or you submitted the transaction on a different network (Main/Test)."};
 
         let escrowReference:EscrowReference = {account: escrow.account, sequence: escrow.sequence, testnet: escrow.testnet};
+        let state:{stored: boolean} = {stored: false};
         let result:EscrowRegistrationResult;
 
         try {
-            result = await registerPaidEscrow(this.escrowRegistrationDeps(), {
-                network: txResult.testnet ? "XAHAUTESTNET" : "XAHAU",
-                txid: txResult.txid,
+            result = await registerPaidEscrow(this.escrowRegistrationDeps(payloadInfo, state), {
+                network: isTestNet ? "XAHAUTESTNET" : "XAHAU",
+                txid: txid,
                 escrow: escrowReference,
-                info: {payloadId: payloadInfo.meta.uuid, applicationId: payloadInfo.application.uuidv4}
+                payer: account,
+                paymentTestnet: isTestNet,
+                info: {payloadId: payloadId, applicationId: applicationId}
             });
         } catch(err) {
             //database, ledger node or executor not available: nothing is assumed, the caller can try again
             console.log("ERROR registerEscrowForPayment: " + clean(err && err.message ? err.message : err));
-            return {success: false, retryable: true, testnet: txResult.testnet, reason: "not_available", message: "Your escrow could not be verified right now. Please try again in a moment!"};
+            return {success: false, retryable: true, testnet: isTestNet, reason: "not_available", stored: state.stored, message: "Your escrow could not be verified right now. Please try again in a moment!"};
         }
+
+        //the pending entry of the payment was closed by this call: reported once per payment
+        if(result.abandonedNow)
+            alertLog("escrow auto release: fee payment " + txid + ": the escrow " + escrowReference.account + ":" + escrowReference.sequence + (escrowReference.testnet ? " (testnet)" : "")
+                + " can NOT be registered: " + result.status + (result.reason ? " (" + result.reason + ")" : "") + ". Payload: " + clean(payloadId, 60) + " Account: " + clean(account, 60));
 
         switch(result.status) {
             case 'registered':
             case 'already_registered':
-                return {success: true, retryable: false, testnet: txResult.testnet, reason: result.status, txResult: txResult};
+                //same answer as a successful validation of the transaction
+                return {success: true, retryable: false, testnet: isTestNet, reason: result.status, stored: true, txResult: {success: true, testnet: isTestNet, txid: txid, account: account, originalPayload: payloadInfo}};
             case 'payment_used':
-                alertLog("escrow auto release: payment " + txResult.txid + " is already used for another escrow. Refused for escrow " + escrowReference.account + ":" + escrowReference.sequence);
-                return {success: false, retryable: false, testnet: txResult.testnet, reason: result.status, message: "This payment was already used to enable Auto Release for another escrow."};
+                if(this.escrowAlerts.shouldAlert("used|" + payloadId))
+                    alertLog("escrow auto release: payment " + txid + " is already used for another escrow. Refused for escrow " + escrowReference.account + ":" + escrowReference.sequence);
+
+                return {success: false, retryable: false, testnet: isTestNet, reason: result.status, message: "This payment was already used to enable Auto Release for another escrow."};
             case 'payment_already_used':
-                return {success: false, retryable: false, testnet: txResult.testnet, reason: result.status, message: "This payment was already used to enable Auto Release. It can not be used again."};
+                return {success: false, retryable: false, testnet: isTestNet, reason: result.status, stored: true, message: "This payment was already used to enable Auto Release. It can not be used again."};
+            case 'account_or_network':
+                return {success: false, retryable: false, testnet: isTestNet, reason: result.status, stored: true, message: "The escrow account does not equal the payment account or you submitted the transaction on a different network (Main/Test)."};
+            case 'payment_not_validated':
+                //the transaction is not validated on the ledger (yet), so this can be tried again
+                return {success: false, retryable: true, testnet: isTestNet, reason: result.status, stored: true, message: "The escrow account does not equal the payment account or you submitted the transaction on a different network (Main/Test)."};
             case 'escrow_invalid':
-                return {success: false, retryable: false, testnet: txResult.testnet, reason: result.status + (result.reason ? " (" + result.reason + ")" : ""), message: "The escrow could not be found on the ledger, it has no release date or it has a condition. Auto Release could not be enabled!"};
+                return {success: false, retryable: false, testnet: isTestNet, reason: result.status + (result.reason ? " (" + result.reason + ")" : ""), stored: true, message: "The escrow could not be found on the ledger, it has no release date or it has a condition. Auto Release could not be enabled!"};
             case 'store_failed':
-                return {success: false, retryable: true, testnet: txResult.testnet, reason: result.status, message: "Escrow could not be stored. Please contact the website owner!"};
+                return {success: false, retryable: true, testnet: isTestNet, reason: result.status, stored: true, message: "Escrow could not be stored. Please contact the website owner!"};
             default:
-                return {success: false, retryable: true, testnet: txResult.testnet, reason: result.status, message: "Your escrow could not be verified right now. Please try again in a moment!"};
+                return {success: false, retryable: true, testnet: isTestNet, reason: result.status, stored: true, message: "Your escrow could not be verified right now. Please try again in a moment!"};
+        }
+    }
+
+    //sweep: runs the registration again for a stored payment. The payload is loaded again, so everything is checked like in the first attempt
+    private async registerStoredEscrowPayment(claim: EscrowPaymentClaim): Promise<EscrowRegistration> {
+        if(typeof claim.applicationId !== 'string' || typeof claim.payloadId !== 'string')
+            return {success: false, retryable: false, testnet: false, reason: "no_payload_id"};
+
+        let payloadInfo:XummTypes.XummGetPayloadResponse = await this.xummBackend.getPayloadInfoByAppId(claim.applicationId, claim.payloadId, "escrow_sweep");
+
+        if(!payloadInfo || !this.successfullPaymentPayloadValidation(payloadInfo))
+            return {success: false, retryable: true, testnet: false, reason: "payload_not_available"};
+
+        if(payloadInfo.response.txid !== claim.txid)
+            return {success: false, retryable: false, testnet: false, reason: "payload_has_other_transaction"};
+
+        return this.registerEscrowForPayment(payloadInfo);
+    }
+
+    //escrow auto release: tries the stored payments again whose escrow is not registered yet (see sweepEscrowPayments in util/escrowService.ts).
+    //Called by a timer in every worker. Two workers do not work on the same payment at the same time.
+    async sweepEscrowPayments(): Promise<void> {
+        if(this.escrowSweepRunning)
+            return;
+
+        this.escrowSweepRunning = true;
+
+        try {
+            let result:EscrowSweepResult = await sweepEscrowPayments({
+                findPending: (createdBefore, limit) => this.db.findPendingEscrowPayments(createdBefore, limit),
+                takeForAttempt: (network, txid, notAttemptedSince, now) => this.db.takeEscrowPaymentForAttempt(network, txid, notAttemptedSince, now),
+                register: (claim) => this.registerStoredEscrowPayment(claim),
+                recordResult: (network, txid, lastResult) => this.db.setEscrowPaymentResult(network, txid, lastResult),
+                abandonPayment: (network, txid, reason) => this.db.abandonEscrowPayment(network, txid, reason),
+                alert: (message) => alertLog(message),
+                log: (message) => console.log(clean(message, 500))
+            }, new Date());
+
+            if(result.found > 0)
+                console.log("escrow sweep: " + JSON.stringify(result));
+        } catch(err) {
+            console.log("ERROR escrow sweep: " + clean(err && err.message ? err.message : err));
+        } finally {
+            this.escrowSweepRunning = false;
         }
     }
 

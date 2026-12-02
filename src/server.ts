@@ -349,6 +349,9 @@ const start = async () => {
           console.log('Error starting server:', err)
         }
 
+        //escrow auto release: paid escrows which are not registered yet are tried again by this worker
+        apiRoute.startEscrowPaymentSweep();
+
         scheduler.scheduleJob("tmpInfoTableCleanup", {minute: 5}, () => cleanupTmpInfoTable());
         //trustline tracking is disabled on Xahau (see handleWebhookRequest), so there is nothing to clean up
         //scheduler.scheduleJob("trustlineTableCleanup", {minute: 1}, () => cleanupTrustlineTable());

@@ -26,6 +26,36 @@ export function alertLog(message: string): void {
     console.log("ALERT: " + clean(message, 1500));
 }
 
+//limits how often the same thing is reported: shouldAlert(key) is true once per key and interval. The number of remembered keys is limited
+export class AlertThrottle {
+    private last:Map<string, number> = new Map();
+
+    constructor(private intervalMs: number, private maxKeys: number = 1000) {}
+
+    shouldAlert(key: any, now?: number): boolean {
+        const time:number = typeof now === 'number' ? now : Date.now();
+        const name:string = String(key);
+        const before:number = this.last.get(name);
+
+        if(before !== undefined && time - before < this.intervalMs)
+            return false;
+
+        if(before === undefined && this.last.size >= this.maxKeys) {
+            this.last.forEach((value, entry) => {
+                if(time - value >= this.intervalMs)
+                    this.last.delete(entry);
+            });
+
+            //still full: start again
+            if(this.last.size >= this.maxKeys)
+                this.last.clear();
+        }
+
+        this.last.set(name, time);
+        return true;
+    }
+}
+
 //a short code for an error, for log lines where the message of the error must not be written
 //(the message of a failed request contains the requested url, which can come from a client)
 export function errorCode(err: any): string {

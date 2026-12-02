@@ -11,6 +11,7 @@ import * as crypto from 'crypto';
 import { safeEqual, fetchPublicHttpsJson, RequestNotAllowedError, getOwnValue, validateXappRelayBody, parseCountryCode, pickUnlFields } from './util/security';
 import { alertLog, clean, errorCode, redactedLog } from './util/logging';
 import { createRedisClient } from './util/redisClient';
+import { ESCROW_SWEEP_INTERVAL_MS } from './util/escrowService';
 
 require('log-timestamp');
 
@@ -1224,7 +1225,9 @@ async function handleWebhookRequest(json:any): Promise<any> {
 const ESCROW_PAYMENT_RETRY_DELAYS_MS:number[] = [5000, 15000, 60000, 180000];
 
 //escrow auto release, called by the webhook (not awaited there). Same checks and same registration as in '/api/v1/escrow/validatepayment/:payloadId'.
-//A result which is not final is tried again a few times. If a fee payment could not be turned into a registered escrow in the end, an ALERT line is written.
+//The payment is stored before the ledger or the executor are asked (see special.registerEscrowForPayment). A result which is not final is tried again
+//a few times here. After that (or if this process stops) the sweep tries the stored payment again every few minutes for 24 hours.
+//ALERT lines for final results are written by special.registerEscrowForPayment, the one for a payment which is still not registered at the end of this function here.
 async function handleEscrowPayment(payloadInfo: XummTypes.XummGetPayloadResponse) {
     //console.log("escrow/validatepayment PAYLOAD: " + JSON.stringify(payloadInfo));
 
@@ -1232,6 +1235,9 @@ async function handleEscrowPayment(payloadInfo: XummTypes.XummGetPayloadResponse
 
         if(!(payloadInfo && special.successfullPaymentPayloadValidation(payloadInfo)))
             return;
+
+        //true as soon as one attempt has stored the payment: from then on the sweep knows it
+        let stored:boolean = false;
 
         for(let attempt = 0; attempt <= ESCROW_PAYMENT_RETRY_DELAYS_MS.length; attempt++) {
             let registration:EscrowRegistration;
@@ -1242,6 +1248,8 @@ async function handleEscrowPayment(payloadInfo: XummTypes.XummGetPayloadResponse
                 registration = {success: false, retryable: true, testnet: false, reason: "error: " + clean(err && err.message ? err.message : err), message: "Escrow could not be registered."};
             }
 
+            stored = stored || registration.stored === true;
+
             if(registration.success) {
                 console.log("Escrow stored!");
                 return;
@@ -1249,27 +1257,37 @@ async function handleEscrowPayment(payloadInfo: XummTypes.XummGetPayloadResponse
 
             let details:string = registration.message + " Reason: " + clean(registration.reason) + " Payload: " + clean(payloadInfo.meta.uuid) + " Account: " + clean(payloadInfo.response.account);
 
-            if(registration.reason === "payment_mismatch" || registration.reason === "payment_already_used") {
-                //not a fee payment of the service, or a payment whose escrow was registered before (webhook delivered again)
-                console.log("ERROR handleEscrowPayment: " + details);
-                return;
-            }
-
             if(!registration.retryable) {
-                alertLog("escrow auto release: payment received but the escrow was not registered. " + details);
+                //final for this payload: not a fee payment of the service, an escrow which can not be registered, a payment which was used before
+                console.log("ERROR handleEscrowPayment: " + details);
                 return;
             }
 
             if(attempt < ESCROW_PAYMENT_RETRY_DELAYS_MS.length) {
                 console.log("handleEscrowPayment: attempt " + (attempt+1) + " failed, trying again in " + (ESCROW_PAYMENT_RETRY_DELAYS_MS[attempt] / 1000) + " seconds. " + details);
                 await new Promise(resolve => setTimeout(resolve, ESCROW_PAYMENT_RETRY_DELAYS_MS[attempt]));
+            } else if(stored) {
+                alertLog("escrow auto release: payment received but the escrow is not registered yet after " + (attempt+1) + " attempts. The payment is stored and tried again every few minutes for 24 hours. " + details);
             } else {
-                alertLog("escrow auto release: payment received but the escrow could not be registered after " + (attempt+1) + " attempts. " + details);
+                alertLog("escrow auto release: payment received but the escrow could not be registered after " + (attempt+1) + " attempts and the payment could NOT be stored. It is NOT tried again. " + details);
             }
         }
     } catch(err) {
         console.log("ERROR handleEscrowPayment: " + JSON.stringify(err));
     }
+}
+
+//escrow auto release: starts the sweep of this worker. Stored payments whose escrow is not registered yet are tried again:
+//once shortly after the start (the workers of a cluster do not all run it at the same moment), then every 5 minutes
+export function startEscrowPaymentSweep() {
+    const run = () => {
+        special.sweepEscrowPayments().catch(err => {
+            console.log("ERROR escrow sweep: " + clean(err && err.message ? err.message : err));
+        });
+    };
+
+    setTimeout(run, 30000 + Math.floor(Math.random() * 30000));
+    setInterval(run, ESCROW_SWEEP_INTERVAL_MS);
 }
 
 async function saveTrustlineInfo(payloadInfo: XummGetPayloadResponse) {
