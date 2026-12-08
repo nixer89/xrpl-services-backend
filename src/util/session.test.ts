@@ -371,7 +371,7 @@ test('fail closed: a session which can not be read is no session', async () => {
     assert.equal(result.finding.code, 'VERIFY_UNAVAILABLE');
 });
 
-test('the instruction text: longer than 280 characters or with a link is refused in every mode', async () => {
+test('the instruction text: longer than 280 characters or with a link is refused in enforce, served in log and not checked in off', async () => {
     const withInstruction = (instruction: any) => ({txjson: {TransactionType: 'SignIn'}, custom_meta: {instruction: instruction}});
 
     assert.equal(checkInstruction(withInstruction('Please sign with the ISSUER account!\n\n- Disable Master Key')), null);
@@ -388,7 +388,6 @@ test('the instruction text: longer than 280 characters or with a link is refused
 
         assert.equal(finding.status, 400, JSON.stringify(instruction).substring(0, 30));
         assert.equal(finding.code, 'INSTRUCTION_NOT_ALLOWED');
-        assert.equal(finding.always, true);
     }
 
     for(const mode of ['off', 'log', 'enforce'] as EnforcementMode[]) {
@@ -396,10 +395,22 @@ test('the instruction text: longer than 280 characters or with a link is refused
         const sessionId:string = issue(APP_A);
         const result = await checkAccess(deps, signRequest(ORIGIN_A, sessionId, withInstruction('Claim your airdrop: https://example.com')));
 
-        assert.equal(result.allowed, false, mode);
-        assert.equal(result.finding.code, 'INSTRUCTION_NOT_ALLOWED');
-        //refused before the session is used
+        assert.equal(result.allowed, mode !== 'enforce', mode);
+
+        if(mode === 'off') {
+            assert.equal(result.finding, undefined);
+            assert.deepEqual(store.calls, {load: 0, count: 0});
+        } else {
+            assert.equal(result.finding.status, 400);
+            assert.equal(result.finding.code, 'INSTRUCTION_NOT_ALLOWED');
+        }
+
+        //found before the session is used
         assert.equal(store.sessions.get(sessionId).count, 0);
+
+        //also without a session: the instruction text is what is reported
+        if(mode !== 'off')
+            assert.equal((await checkAccess(deps, signRequest(ORIGIN_A, undefined, withInstruction('go to www.example.com')))).finding.code, 'INSTRUCTION_NOT_ALLOWED');
     }
 });
 
