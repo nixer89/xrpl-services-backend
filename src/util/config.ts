@@ -87,7 +87,8 @@ export const RATE_LIMIT_WEBHOOK_MAX = rateLimitSetting('RATE_LIMIT_WEBHOOK_MAX',
 // - 'off' (default): sessions are issued, nothing is checked
 // - 'log': requests are served as before. Every request which 'enforce' would refuse writes one log line ('SESSION CHECK: ...')
 // - 'enforce': a sign request needs a session. An application can only use the options 'isRawTrx' / 'issuing' and the transaction types
-//   which are set for it in the AllowedOrigins collection (allowRawTrx, allowIssuing, allowedTransactionTypes)
+//   which are set for it in the AllowedOrigins collection (allowRawTrx, allowIssuing, allowedTransactionTypes). An instruction text
+//   (custom_meta.instruction) which is longer than 280 characters or contains a link is refused
 export const SESSION_ENFORCEMENT:EnforcementMode = parseEnforcementMode(process.env.SESSION_ENFORCEMENT) || 'off';
 //secret key of the Turnstile widget (Cloudflare dashboard). Not set: no session is issued for websites. The value is never written to the log
 export const TURNSTILE_SECRET_KEY = (process.env.TURNSTILE_SECRET_KEY || '').trim();

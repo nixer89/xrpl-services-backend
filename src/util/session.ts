@@ -116,15 +116,13 @@ export function maxPayloadsOfSession(kind: SessionKind, limits: SessionLimits): 
     return kind === 'xapp' ? limits.maxPayloadsXapp : limits.maxPayloadsWeb;
 }
 
-//something a request is refused for. In mode 'log' it is only written to the log (except 'always')
+//something a request is refused for. In mode 'log' it is only written to the log
 export interface Finding {
     //http status and code of the answer
     status: number,
     code: string,
     //for the log
-    reason: string,
-    //true: refused in every mode (does not follow SESSION_ENFORCEMENT)
-    always?: boolean
+    reason: string
 }
 
 function sessionRequired(reason: string): Finding {
@@ -155,7 +153,7 @@ export function stripCallerUserToken(payload: any): boolean {
     return true;
 }
 
-//BE-11: the text which Xaman shows with the sign request
+//BE-11: the text which Xaman shows with the sign request. Follows SESSION_ENFORCEMENT like the other checks
 export const INSTRUCTION_MAX_LENGTH = 280;
 
 //null: the instruction text of the payload is accepted (or there is none)
@@ -166,16 +164,16 @@ export function checkInstruction(payload: any): Finding {
         return null;
 
     if(typeof instruction !== 'string')
-        return {status: 400, code: 'INSTRUCTION_NOT_ALLOWED', reason: "instruction text is not a string", always: true};
+        return {status: 400, code: 'INSTRUCTION_NOT_ALLOWED', reason: "instruction text is not a string"};
 
     //characters, not UTF-16 units (an emoji is one character)
     const length:number = Array.from(instruction).length;
 
     if(length > INSTRUCTION_MAX_LENGTH)
-        return {status: 400, code: 'INSTRUCTION_NOT_ALLOWED', reason: "instruction text has " + length + " characters (max. " + INSTRUCTION_MAX_LENGTH + ")", always: true};
+        return {status: 400, code: 'INSTRUCTION_NOT_ALLOWED', reason: "instruction text has " + length + " characters (max. " + INSTRUCTION_MAX_LENGTH + ")"};
 
     if(/https?:\/\/|www\./i.test(instruction))
-        return {status: 400, code: 'INSTRUCTION_NOT_ALLOWED', reason: "instruction text contains a link", always: true};
+        return {status: 400, code: 'INSTRUCTION_NOT_ALLOWED', reason: "instruction text contains a link"};
 
     return null;
 }
@@ -252,19 +250,12 @@ export interface AccessResult {
 //BE-4: the check of a protected route.
 // - mode 'off': nothing is checked (and redis is not asked)
 // - the request needs a valid session ('Authorization: Bearer <id>') of the application its 'Origin' belongs to
-// - a request which creates a sign request: the application has to be allowed to use the options and the transaction type, and the sign request is counted.
+// - a request which creates a sign request: the instruction text must not be too long or contain a link (checked first, without a session), the application
+//   has to be allowed to use the options and the transaction type, and the sign request is counted.
 //   The count is the last step, so a request which is refused for another reason does not use up the session
 // - mode 'log': what would be refused is reported in 'finding', the request is allowed
-//The instruction text of a sign request is checked in every mode.
 //Fail closed: if the session can not be read (redis not available), nothing is assumed and the request is refused in mode 'enforce'
 export async function checkAccess(deps: AccessDeps, request: AccessRequest): Promise<AccessResult> {
-    if(request.signRequest) {
-        const instruction:Finding = checkInstruction(request.signRequest.payload);
-
-        if(instruction)
-            return {allowed: false, finding: instruction};
-    }
-
     if(deps.mode !== 'log' && deps.mode !== 'enforce')
         return {allowed: true};
 
@@ -286,6 +277,14 @@ export async function checkAccess(deps: AccessDeps, request: AccessRequest): Pro
 }
 
 async function findViolation(deps: AccessDeps, request: AccessRequest, result: AccessResult): Promise<Finding> {
+    if(request.signRequest) {
+        //first: it is reported in mode 'log' also for a request without session
+        const instruction:Finding = checkInstruction(request.signRequest.payload);
+
+        if(instruction)
+            return instruction;
+    }
+
     //the origin only tells which application is meant
     const applicationId:string = typeof request.origin === 'string' && request.origin.length > 0 ? await deps.getApplicationId(request.origin) : null;
 
