@@ -38,16 +38,12 @@ paths:
                 required: false
                 type: object
                 properties:
-                  frontendId:
-                    description: Unique ID to identify a user of your application. If included, push notifications to users are possible.
-                    required: false
-                    type: string
                   xrplAccount:
                     description: XRPL account of the user. If included, push notifications to users are possible.
                     required: false
                     type: string
                   pushDisabled:
-                    description: enable or disable push notifications for a specific user (only required if frontendId is available)
+                    description: enable or disable push notifications for a specific user
                     required: false
                     type: boolean
                   web:
@@ -68,7 +64,6 @@ paths:
                 type: object
             example:
               options:
-                frontendId: 'UNIQUE_USER_ID_12345'
                 xrplAccount: 'rNixerUVPwrhxGDt4UooDu6FJ7zuofvjCF'
                 pushDisabled: true
                 web: false
@@ -144,32 +139,6 @@ paths:
           description: Error. Is returned when no origin is set in the request or an exceptions occurs when handling your request. Please check your request parameters.
           schema:
             type: string
-  /api/v1/initiate/simplePayment/:deviceType:
-    get:
-      summary: Initiate a simple payment
-      description: Initiates a simple payment and submits the payment request to XUMM with an expiration time of 5 minutes. Returns a normal XUMM payload submit response (https://xumm.readme.io/docs/payload-response-resources).
-      tags:
-        - Initiate API
-      produces:
-        - application/json
-      parameters:
-        - name: deviceType
-          description: device type. Allowed values are 'web' or 'app'. If omitted, the backend tries to determine the device type by the sent request.
-          in: path
-          required: false
-          schema:
-            type: string
-      responses:
-        200:
-          description: Returns a payload submit response. Please refer to (https://xumm.readme.io/docs/payload-response-resources)
-          content:
-            application/json:
-              schema:
-                type: object
-        500:
-          description: Error. Is returned when no origin is set in the request or an exceptions occurs when handling your request. Please check your request parameters.
-          schema:
-            type: string
   /api/v1/check/payment/:payload_uuid:
     get:
       summary: Returns the validation status of a payment payload
@@ -201,94 +170,6 @@ paths:
                       description: true, if transaction was found on test net. false, if transaction was found on live net
                       type: boolean
                       example: false
-        500:
-          description: Error. Is returned when no origin is set in the request or an exceptions occurs when handling your request. Please check your request parameters.
-          schema:
-            type: string
-  /api/v1/check/payment/:frontendUserId/:payload_uuid:
-    get:
-      summary: Returns the validation status of a payment payload signed by a specific user
-      description: Validates a payment payload. Checks if a payment payload can be matched to a user (signed by the user). Checks also the payload properties AND does check the transaction on the XRP Ledger. Checks the transaction on the XRPL live net AND test net!
-      tags:
-        - Check API
-      produces:
-        - application/json
-      parameters:
-        - name: frontendUserId
-          description: id of the user you want to check the payment payload for
-          in: path
-          required: true
-          schema:
-            type: string
-        - name: payload_uuid
-          description: id of the payment payload to check
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        200:
-          description: Returns the result of the payment payload validation. 
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                    success:
-                      description: true, if transactions was found and validated on XRPL live net OR test net
-                      type: boolean
-                      example: true
-                    testnet:
-                      description: true, if transaction was found on test net. false, if transaction was found on live net
-                      type: boolean
-                      example: true
-        500:
-          description: Error. Is returned when no origin is set in the request or an exceptions occurs when handling your request. Please check your request parameters.
-          schema:
-            type: string
-  /api/v1/check/payment/referer/:frontendUserId/:payload_uuid:
-    get:
-      summary: Returns the validation status of a payment payload signed by a specific user for a specific referer URL
-      description: Validates a payment payload. Checks if a payment payload can be matched to a user (signed by the user) and referer URL. Checks also the payload properties AND does check the transaction on the XRP Ledger. Checks the transaction on the XRPL live net AND test net!
-      tags:
-        - Check API
-      produces:
-        - application/json
-      parameters:
-        - name: frontendUserId
-          description: id of the user you want to check the payment payload for
-          in: path
-          required: true
-          schema:
-            type: string
-        - name: payload_uuid
-          description: id of the payment payload to check
-          in: path
-          required: true
-          schema:
-            type: string
-        - name: referer
-          description: referer URL to check the payment for. if not provided as query param, the request.header.referer will be used
-          in: query
-          required: true
-          schema:
-            type: string
-      responses:
-        200:
-          description: Returns the result of the payment payload validation. 
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                    success:
-                      description: true, if transactions was found and validated on XRPL live net OR test net
-                      type: boolean
-                      example: true
-                    testnet:
-                      description: true, if transaction was found on test net. false, if transaction was found on live net
-                      type: boolean
-                      example: true
         500:
           description: Error. Is returned when no origin is set in the request or an exceptions occurs when handling your request. Please check your request parameters.
           schema:
@@ -328,94 +209,6 @@ paths:
           description: Error. Is returned when no origin is set in the request or an exceptions occurs when handling your request. Please check your request parameters.
           schema:
             type: string
-  /api/v1/check/timed/payment/:frontendUserId/:payload_uuid:
-    get:
-      summary: Returns the validation status of a payment payload signed by the specified user and for a given time
-      description: Validates a payment payload agains an expiration time (currently 24h). Checks if a payload can be matched to a user (signed by this user). Checks also the payload properties AND does check the transaction on the XRP Ledger. Checks the transaction on the XRPL live net AND test net!
-      tags:
-        - Check API
-      produces:
-        - application/json
-      parameters:
-        - name: frontendUserId
-          description: id of the user you want to check the payment payload for
-          in: path
-          required: true
-          schema:
-            type: string
-        - name: payload_uuid
-          description: id of the payment payload to check
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        200:
-          description: Returns the result of the payment payload validation. 
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                    success:
-                      description: true, if payload is within timeframe (currently 24h) and if transactions was found and validated on XRPL live net OR test net
-                      type: boolean
-                      example: false
-                    testnet:
-                      description: true, if transaction was found on test net. false, if transaction was found on live net
-                      type: boolean
-                      example: true
-        500:
-          description: Error. Is returned when no origin is set in the request or an exceptions occurs when handling your request. Please check your request parameters.
-          schema:
-            type: string
-  /api/v1/check/timed/payment/referer/:frontendUserId/:payload_uuid:
-    get:
-      summary: Returns the validation status of a payment payload signed by the specified user and for a given time for a specific referer URL
-      description: Validates a payment payload agains an expiration time (currently 24h). Checks if a payload can be matched to a user (signed by this user). Checks also the payload properties AND does check the transaction on the XRP Ledger. Checks the transaction on the XRPL live net AND test net!
-      tags:
-        - Check API
-      produces:
-        - application/json
-      parameters:
-        - name: frontendUserId
-          description: id of the user you want to check the payment payload for
-          in: path
-          required: true
-          schema:
-            type: string
-        - name: payload_uuid
-          description: id of the payment payload to check
-          in: path
-          required: true
-          schema:
-            type: string
-        - name: referer
-          description: referer URL to check the payment for. if not provided as query param, the request.header.referer will be used
-          in: query
-          required: true
-          schema:
-            type: string
-      responses:
-        200:
-          description: Returns the result of the payment payload validation. 
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                    success:
-                      description: true, if payload is within timeframe (currently 24h) and if transactions was found and validated on XRPL live net OR test net
-                      type: boolean
-                      example: false
-                    testnet:
-                      description: true, if transaction was found on test net. false, if transaction was found on live net
-                      type: boolean
-                      example: true
-        500:
-          description: Error. Is returned when no origin is set in the request or an exceptions occurs when handling your request. Please check your request parameters.
-          schema:
-            type: string
   /api/v1/check/sigin/:payload_uuid:
     get:
       summary: Returns the validation status of a sigin request
@@ -443,86 +236,6 @@ paths:
                       description: true, if signin request is valid
                       type: boolean
                       example: true
-        500:
-          description: Error. Is returned when no origin is set in the request or an exceptions occurs when handling your request. Please check your request parameters.
-          schema:
-            type: string
-  /api/v1/check/sigin/:frontendUserId/:payload_uuid:
-    get:
-      summary: Returns the validation status of a signin payload signed by the specified user
-      description: Validates a signin payload. Checks if a signin payload can be matched to a user (signed by this user). Checks also the singin payload properties AND if it was signed successfully.
-      tags:
-        - Check API
-      produces:
-        - application/json
-      parameters:
-        - name: frontendUserId
-          description: id of the user you want to check the signin payload for
-          in: path
-          required: true
-          schema:
-            type: string
-        - name: payload_uuid
-          description: id of the signin payload to check
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        200:
-          description: Returns the result of the signin payload validation. 
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                    success:
-                      description: true, if signin payload was validated and signed
-                      type: boolean
-                      example: false
-        500:
-          description: Error. Is returned when no origin is set in the request or an exceptions occurs when handling your request. Please check your request parameters.
-          schema:
-            type: string
-  /api/v1/check/sigin/referer/:frontendUserId/:payload_uuid:
-    get:
-      summary: Returns the validation status of a signin payload signed by the specified user and a specified referer URL
-      description: Validates a signin payload. Checks if a signin payload can be matched to a user (signed by this user) and a referer URL. Checks also the singin payload properties AND if it was signed successfully.
-      tags:
-        - Check API
-      produces:
-        - application/json
-      parameters:
-        - name: frontendUserId
-          description: id of the user you want to check the signin payload for
-          in: path
-          required: true
-          schema:
-            type: string
-        - name: payload_uuid
-          description: id of the signin payload to check
-          in: path
-          required: true
-          schema:
-            type: string
-        - name: referer
-          description: referer URL to check the payment for. if not provided as query param, the request.header.referer will be used
-          in: query
-          required: true
-          schema:
-            type: string
-      responses:
-        200:
-          description: Returns the result of the signin payload validation. 
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                    success:
-                      description: true, if signin payload was validated and signed
-                      type: boolean
-                      example: false
         500:
           description: Error. Is returned when no origin is set in the request or an exceptions occurs when handling your request. Please check your request parameters.
           schema:

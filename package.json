@@ -10,7 +10,8 @@
     "reprocess:escrows": "tsc && node dist/scripts/reprocessEscrowsFromLogs.js",
     "scan:autorelease-payments": "tsc && node dist/scripts/scanAutoReleasePayments.js",
     "postinstall": "sh ./src/doc/updateSwaggerVersion.sh",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "set:origin-permissions": "tsc && node dist/scripts/setOriginPermissions.js",
+    "test": "tsc && node --test dist/util/session.test.js dist/scripts/setOriginPermissions.test.js"
   },
   "repository": {
     "type": "git",

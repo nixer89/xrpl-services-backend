@@ -10,6 +10,7 @@ export class DB {
 
     allowedOriginsCollection:Collection<AllowedOrigins> = null;
     applicationApiKeysCollection:Collection<ApplicationApiKeys> = null;
+    //UserIdCollection and FrontendIdPayloadCollection (push by 'frontendId') are not read or written any more. The collections and their data are kept
     userIdCollection:Collection<UserIdCollection> = null;
     frontendIdPayloadCollection:Collection<FrontendIdPayloadCollection> = null;
     xummIdPayloadCollection:Collection<XummIdPayloadCollection> = null;
@@ -41,91 +42,6 @@ export class DB {
         this.escrowPaymentCollection = await this.getNewDbModel("EscrowPaymentCollection");
         
         return Promise.resolve();
-    }
-
-    async saveUser(origin:string, applicationId: string, userId:string, xummId: string): Promise<any> {
-        //console.log("[DB]: saveUser:" + " origin: " + origin + " userId: " + userId + " xummId: " + xummId);
-        try {
-            if((await this.userIdCollection.find({origin: origin, applicationId: applicationId, frontendUserId: userId, xummUserId: xummId}).toArray()).length == 0) {
-                return await this.userIdCollection.insertOne({origin: origin, applicationId: applicationId, frontendUserId: userId, xummUserId: xummId, created: new Date()});
-            } else {
-                return Promise.resolve();
-            }
-        } catch(err) {
-            console.log("[DB]: error saveUser");
-            console.log(JSON.stringify(err));
-        }
-    }
-
-    async getXummId(applicationId:string, frontendUserId:string): Promise<string> {
-        try {
-            //console.log("[DB]: getXummId: applicationId: " + applicationId +" frontendUserId: " + frontendUserId);
-            let mongoResult:UserIdCollection[] = await this.userIdCollection.find({applicationId: applicationId, frontendUserId: frontendUserId}).sort({created: -1}).limit(1).toArray();
-
-            if(mongoResult && mongoResult[0])
-                return mongoResult[0].xummUserId;
-            else
-                return null;
-        } catch(err) {
-            console.log("[DB]: error getXummId");
-            console.log(JSON.stringify(err));
-        }
-    }
-
-    async storePayloadForFrontendId(origin:string, referer:string, applicationId: string, frontendUserId:string, payloadId: string, payloadType: string): Promise<void> {
-        //console.log("[DB]: storePayloadForFrontendId:" + " origin: " + origin + " referer: " + referer + " frontendUserId: " + frontendUserId + " payloadId: " + payloadId + " payloadType: " + payloadType);
-        try {
-            await this.frontendIdPayloadCollection.updateOne({origin: origin, referer: referer, applicationId: applicationId, frontendUserId: frontendUserId}, {
-                $addToSet: this.getSetToUpdate(payloadType, payloadId),
-                $currentDate: {
-                   "updated": { $type: "timestamp" }
-                }                
-              }, {upsert: true});
-
-            return Promise.resolve();
-        } catch(err) {
-            console.log("[DB]: error storePayloadForFrontendId");
-            console.log(JSON.stringify(err));
-        }
-    }
-
-    async getPayloadIdsByFrontendIdForApplication(applicationId: string, frontendUserId:string, payloadType: string): Promise<string[]> {
-        //console.log("[DB]: getPayloadIdsByFrontendIdForApplication:" + " applicationId: " + applicationId + " frontendUserId: " + frontendUserId);
-        try {
-            let findResult:FrontendIdPayloadCollection[] = await this.frontendIdPayloadCollection.find({applicationId: applicationId, frontendUserId: frontendUserId}).toArray();
-
-            //console.log("findResult: " + JSON.stringify(findResult));
-            if(findResult && findResult.length > 0) {
-                let payloadsForUserAndOrigin:string[] = [];
-                for(let i = 0; i < findResult.length; i++){
-                    payloadsForUserAndOrigin = payloadsForUserAndOrigin.concat(this.getPayloadArrayForType(findResult[i], payloadType));
-                }
-
-                return payloadsForUserAndOrigin;
-            } else
-                return [];
-
-        } catch(err) {
-            console.log("[DB]: error getPayloadIdsByFrontendIdForApplication");
-            console.log(JSON.stringify(err));
-            return [];
-        }
-    }
-
-    async getPayloadIdsByFrontendIdForApplicationAndReferer(referer: string, applicationId: string, frontendUserId:string, payloadType: string): Promise<string[]> {
-        //console.log("[DB]: getPayloadIdsByFrontendIdForApplicationAndReferer:" + " applicationId: " + applicationId + " referer: " + referer+ " frontendUserId: " + frontendUserId);
-        try {
-            let findResult:FrontendIdPayloadCollection = await this.frontendIdPayloadCollection.findOne({referer: referer, applicationId: applicationId, frontendUserId: frontendUserId});
-
-            if(findResult)
-                return this.getPayloadArrayForType(findResult, payloadType);
-            else
-                return [];
-        } catch(err) {
-            console.log("[DB]: error getPayloadIdsByFrontendIdForApplicationAndReferer");
-            console.log(JSON.stringify(err));
-            return [];
-        }
     }
 
     async storePayloadForXummId(origin:string, referer:string, applicationId: string, xummUserId:string, payloadId: string, payloadType: string): Promise<any> {

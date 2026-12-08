@@ -5,14 +5,19 @@ import * as Special from './special';
 import * as config from './util/config';
 import { XummTypes } from 'xumm-sdk';
 import DeviceDetector = require("device-detector-js");
-import { AllowedOrigins, EscrowRegistration, GenericBackendPostRequestOptions, TransactionValidation } from './util/types';
+import { AllowedOrigins, EscrowRegistration, TransactionValidation } from './util/types';
 import { XummGetPayloadResponse } from 'xumm-sdk/dist/src/types';
 import * as crypto from 'crypto';
-import { safeEqual, fetchPublicHttpsJson, RequestNotAllowedError, getOwnValue, validateXappRelayBody, parseCountryCode, pickUnlFields } from './util/security';
-import { alertLog, clean, errorCode, redactedLog } from './util/logging';
+import { safeEqual, fetchPublicHttpsJson, RequestNotAllowedError, getOwnValue, parseCountryCode, pickUnlFields } from './util/security';
+import { alertLog, AlertThrottle, clean, errorCode, redactedLog } from './util/logging';
 import { createRedisClient } from './util/redisClient';
 import { ESCROW_SWEEP_INTERVAL_MS } from './util/escrowService';
 import { tryRepeatedly } from './util/retry';
+import { getRequestClient } from './util/clientAddress';
+import { AccessDeps, AccessResult, SessionKind, checkAccess, createSessionId, evaluateTurnstileAnswer, hostsOfApplication, isOttConfirmed, isTurnstileTestSecret, isTurnstileToken,
+         newSessionRecord, ottAccount, turnstileSecretProblem } from './util/session';
+import { RefusalSettings, createSessionStore, reportRefusal, saveSession } from './util/sessionStore';
+import { verifyTurnstileToken } from './util/turnstile';
 
 require('log-timestamp');
 
@@ -73,6 +78,92 @@ const redis = createRedisClient({
   maxRetriesPerRequest: 1
 })
 
+//sessions for creating sign requests (rules: util/session.ts, settings: util/config.ts)
+const accessDeps:AccessDeps = {
+    mode: config.SESSION_ENFORCEMENT,
+    limits: {ttlSeconds: config.SESSION_TTL_SECONDS, maxPayloadsWeb: config.SESSION_MAX_PAYLOADS_WEB, maxPayloadsXapp: config.SESSION_MAX_PAYLOADS_XAPP},
+    store: createSessionStore(redis),
+    getApplicationId: (origin: string) => db.getAppIdForOrigin(origin),
+    getOriginProperties: (applicationId: string) => db.getOriginProperties(applicationId),
+    now: () => Date.now()
+};
+
+//the counter of refused requests of this instance (the redis server is shared with the other instance)
+const refusalSettings:RefusalSettings = {counterKey: config.RATE_LIMIT_NAMESPACE + 'refused-requests', threshold: config.REFUSAL_ALERT_THRESHOLD, windowSeconds: config.REFUSAL_ALERT_WINDOW_SECONDS};
+
+//a session which can not be issued (Cloudflare or redis not available, secret key missing) is reported once per minute and reason
+const sessionAlerts:AlertThrottle = new AlertThrottle(60000);
+
+//writes a refused request (or one which is only reported in mode 'log') to the log: route, origin, reason and client address (see reportRefusal)
+function reportRequest(request: any, route: string, code: string, reason: string, refused: boolean) {
+    reportRefusal(redis, refusalSettings, {route: route, origin: request.headers ? request.headers.origin : null, code: code, reason: reason, client: getRequestClient(request).address, refused: refused});
+}
+
+//the session check of a protected route. The request needs the header 'Authorization: Bearer <session id>' with a session of the application of its 'Origin'.
+//signRequest: set by a route which creates a sign request. Then the instruction text, the options and the transaction type are checked too and the sign request is counted.
+//Returns true if the request can go on. false: it is refused and the answer has been sent.
+//What is checked depends on SESSION_ENFORCEMENT (see checkAccess in util/session.ts). Further routes can be protected with: if(!(await requireSession(request, reply, '<route>'))) return reply;
+async function requireSession(request: any, reply: any, route: string, signRequest?: {payload: any, options: any}): Promise<boolean> {
+    let result:AccessResult;
+
+    try {
+        result = await checkAccess(accessDeps, {origin: request.headers.origin, authorization: request.headers.authorization, signRequest: signRequest});
+    } catch(err) {
+        //fail closed
+        result = {allowed: false, finding: {status: 503, code: 'VERIFY_UNAVAILABLE', reason: "check failed: " + errorCode(err)}};
+    }
+
+    if(result.finding)
+        reportRequest(request, route, result.finding.code, result.finding.reason, !result.allowed);
+
+    if(!result.allowed)
+        reply.code(result.finding.status).send({success: false, error: true, code: result.finding.code});
+
+    return result.allowed;
+}
+
+//creates and stores a session. Throws if it can not be stored: then there is no session
+async function issueSession(applicationId: string, kind: SessionKind, account?: string): Promise<string> {
+    const sessionId:string = createSessionId();
+
+    await saveSession(redis, sessionId, newSessionRecord(applicationId, kind, Date.now(), config.SESSION_TTL_SECONDS, account), config.SESSION_TTL_SECONDS);
+
+    return sessionId;
+}
+
+//no session can be issued and it is not the fault of the request: answer 503, one ALERT line per minute and reason
+function verificationUnavailable(reply: any, problem: string): any {
+    if(sessionAlerts.shouldAlert(problem))
+        alertLog("no session can be issued: " + clean(problem, 300));
+
+    return reply.code(503).send({success: false, error: true, code: 'VERIFY_UNAVAILABLE'});
+}
+
+//session for an xApp: when Xaman confirmed the one time token, the answer of Xaman is returned with a session of the application (and the wallet account of the answer).
+//In every other case the answer is returned as it is, without a session
+async function withXappSession(request: any, reply: any, ottData: any): Promise<any> {
+    if(!isOttConfirmed(ottData))
+        return ottData;
+
+    try {
+        const applicationId:string = await db.getAppIdForOrigin(request.headers.origin);
+
+        if(!applicationId)
+            return ottData;
+
+        const session:string = await issueSession(applicationId, 'xapp', ottAccount(ottData));
+
+        reply.header('cache-control', 'no-store');
+
+        return Object.assign({}, ottData, {session: session, sessionExpiresIn: config.SESSION_TTL_SECONDS});
+    } catch(err) {
+        if(sessionAlerts.shouldAlert("xapp"))
+            alertLog("no session can be issued for an xApp (session could not be stored): " + errorCode(err));
+
+        return ottData;
+    }
+}
+
 export async function registerRoutes(fastify, opts, next) {
     await xummBackend.init();
     await db.initDb("api");
@@ -91,11 +182,13 @@ export async function registerRoutes(fastify, opts, next) {
         if(!request.body || !request.body.payload || typeof request.body.payload !== 'object')
             reply.code(400).send('Please provide a xumm payload. Calls without xumm payload are not allowed');
         else if(request.body.options != null && (typeof request.body.options !== 'object' || Array.isArray(request.body.options)
-                    || (request.body.options.frontendId != null && typeof request.body.options.frontendId !== 'string')
                     || (request.body.options.xrplAccount != null && typeof request.body.options.xrplAccount !== 'string')
                     || (request.body.options.referer != null && typeof request.body.options.referer !== 'string')))
             //only strings are allowed as database lookup keys (no objects / mongo operators)
-            reply.code(400).send('Invalid options. frontendId, xrplAccount and referer have to be strings');
+            reply.code(400).send('Invalid options. xrplAccount and referer have to be strings');
+        else if(!(await requireSession(request, reply, 'POST /api/v1/platform/payload', {payload: request.body.payload, options: request.body.options})))
+            //refused (session, options, transaction type or instruction text): the answer has been sent, nothing is sent to Xaman
+            return reply;
         else {
             //try parsing the user agent when unknown to determine if web or app
             try {
@@ -127,6 +220,57 @@ export async function registerRoutes(fastify, opts, next) {
                 else
                     return { success : false, error: true, message: 'Something went wrong. Please check your request'};
                 }
+        }
+    });
+
+    //session for a website: the browser solves the Turnstile widget and sends its token. The token is verified with Cloudflare and has to be solved
+    //on a host of the application the 'Origin' belongs to. Answers: 200 with the session, 401 TURNSTILE_FAILED, 503 VERIFY_UNAVAILABLE (no session without a verified token)
+    fastify.post('/api/v1/session', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_PAYLOAD_CREATE_MAX, true) } }, async (request, reply) => {
+        const route:string = 'POST /api/v1/session';
+
+        try {
+            const applicationId:string = await db.getAppIdForOrigin(request.headers.origin);
+
+            if(!applicationId) {
+                reportRequest(request, route, 'ORIGIN_NOT_ALLOWED', "origin does not belong to an application", true);
+                return reply.code(403).send({success: false, error: true, code: 'ORIGIN_NOT_ALLOWED'});
+            }
+
+            const token:any = request.body && typeof request.body === 'object' ? request.body.turnstileToken : null;
+
+            if(!isTurnstileToken(token)) {
+                reportRequest(request, route, 'TURNSTILE_FAILED', "no turnstile token", true);
+                return reply.code(401).send({success: false, error: true, code: 'TURNSTILE_FAILED'});
+            }
+
+            const secretProblem:string = turnstileSecretProblem(config.TURNSTILE_SECRET_KEY, config.TURNSTILE_ALLOW_TEST_KEYS);
+
+            if(secretProblem)
+                return verificationUnavailable(reply, secretProblem);
+
+            const verification = await verifyTurnstileToken(config.TURNSTILE_SECRET_KEY, token, getRequestClient(request).address);
+
+            if(!verification.answer)
+                return verificationUnavailable(reply, "Cloudflare Turnstile: " + verification.problem);
+
+            const evaluation = evaluateTurnstileAnswer(verification.answer, hostsOfApplication(await db.getAllOrigins(), applicationId), isTurnstileTestSecret(config.TURNSTILE_SECRET_KEY));
+
+            if(evaluation.result === 'unavailable')
+                return verificationUnavailable(reply, "Cloudflare Turnstile: " + evaluation.reason);
+
+            if(evaluation.result !== 'ok') {
+                reportRequest(request, route, 'TURNSTILE_FAILED', evaluation.reason, true);
+                return reply.code(401).send({success: false, error: true, code: 'TURNSTILE_FAILED'});
+            }
+
+            const session:string = await issueSession(applicationId, 'web');
+
+            reply.header('cache-control', 'no-store');
+
+            return {success: true, session: session, expiresIn: config.SESSION_TTL_SECONDS, maxPayloads: config.SESSION_MAX_PAYLOADS_WEB};
+        } catch(err) {
+            //fail closed: no session without a verified token and a stored session
+            return verificationUnavailable(reply, "session could not be stored: " + errorCode(err));
         }
     });
 
@@ -178,7 +322,7 @@ export async function registerRoutes(fastify, opts, next) {
             reply.code(400).send('Please provide a token. Calls without token are not allowed');
         } else {
             try {
-                return await xummBackend.getxAppOTT(request.headers.origin, request.params.token);
+                return await withXappSession(request, reply, await xummBackend.getxAppOTT(request.headers.origin, request.params.token));
             } catch(err) {
                 console.log("ERROR '/api/v1/platform/xapp/ott/:token': " + JSON.stringify(err));
                 return { success : false, error: true, message: 'Something went wrong. Please check your request'};
@@ -194,192 +338,11 @@ export async function registerRoutes(fastify, opts, next) {
             reply.code(400).send('Please provide a hash. Calls without hash are not allowed');
         } else {
             try {
-                return await xummBackend.getxAppOTTRefetch(request.headers.origin, request.params.token, request.params.hash);
+                return await withXappSession(request, reply, await xummBackend.getxAppOTTRefetch(request.headers.origin, request.params.token, request.params.hash));
             } catch(err) {
                 console.log("ERROR '/api/v1/platform/xapp/ott/:token': " + JSON.stringify(err));
                 return { success : false, error: true, message: 'Something went wrong. Please check your request'};
             }
-        }
-    });
-
-    fastify.post('/api/v1/platform/xapp/event', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_XAPP_MAX, true) } }, async (request, reply) => {
-        //console.log("post xApp event headers: " + JSON.stringify(request.headers));
-        //console.log("body: " + JSON.stringify(request.body));
-        if(!request.body || typeof request.body.user_token !== 'string' || !request.body.user_token || !request.body.subtitle)
-            reply.code(400).send('Please provide a xumm user_token and subtitle. Calls without xumm user_token and subtitle are not allowed');
-        else if(validateXappRelayBody(request.body) != null)
-            //type and size of every field is checked before anything is sent to a device
-            reply.code(400).send('Invalid request: ' + validateXappRelayBody(request.body));
-        else {
-            //try parsing the user agent when unknown to determine if web or app
-            try {
-                let payloadResponse = await xummBackend.sendxAppEvent(request.headers.origin, request.body);
-                return payloadResponse;
-            } catch (err) {
-                console.log("ERROR '/api/v1/platform/xapp/event': " + JSON.stringify(err));
-                return { success : false, error: true, message: 'Something went wrong. Please check your request'};
-            }
-        }
-    });
-
-    fastify.post('/api/v1/platform/xapp/push', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_XAPP_MAX, true) } }, async (request, reply) => {
-        //console.log("post xApp push headers: " + JSON.stringify(request.headers));
-        //console.log("body: " + JSON.stringify(request.body));
-        if(!request.body || typeof request.body.user_token !== 'string' || !request.body.user_token || !request.body.subtitle)
-            reply.code(400).send('Please provide a xumm user_token and subtitle. Calls without xumm user_token and subtitle are not allowed');
-        else if(validateXappRelayBody(request.body) != null)
-            //type and size of every field is checked before anything is sent to a device
-            reply.code(400).send('Invalid request: ' + validateXappRelayBody(request.body));
-        else {
-            //try parsing the user agent when unknown to determine if web or app
-            try {
-                let payloadResponse = await xummBackend.sendxAppPush(request.headers.origin, request.body);
-                return payloadResponse;
-            } catch (err) {
-                console.log("ERROR '/api/v1/platform/xapp/push': " + JSON.stringify(err));
-                return { success : false, error: true, message: 'Something went wrong. Please check your request'};
-            }
-        }
-    });
-
-    fastify.get('/api/v1/initiate/simplePayment', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_PAYLOAD_CREATE_MAX, true) } }, async (request, reply) => {
-        //console.log("simplePayment headers: " + JSON.stringify(request.headers));
-        //console.log("simplePayment request.params: " + JSON.stringify(request.params));
-        //console.log("body: " + JSON.stringify(request.body));
-        try {
-            let genericPayloadOptions:GenericBackendPostRequestOptions = {};
-
-            let xummPayload:XummTypes.XummPostPayloadBodyJson = {
-                options: {
-                    expire: 5
-                },
-                txjson: {
-                    TransactionType: "Payment"
-                }
-            }
-            
-            try {
-                let parseResult = deviceDetector.parse(request.headers['user-agent'])
-                //console.log("parsed user agent: " + JSON.stringify(parseResult));
-                if(parseResult && parseResult.device && parseResult.device.type) {
-                    genericPayloadOptions.web = 'desktop' === parseResult.device.type;
-                }
-            } catch(err) {
-                console.log("failed to parse user agent");
-                console.log(JSON.stringify(err));
-            }
-
-            let refererURL:string = request.headers.referer;
-            if(refererURL && refererURL.includes('?')) {
-                refererURL = refererURL.substring(0, refererURL.indexOf('?'));
-            }
-
-            let payloadResponse = await xummBackend.submitPayload(xummPayload, request.headers.origin, refererURL, request, genericPayloadOptions);
-            return payloadResponse;
-        } catch(err) {
-            console.log("ERROR '/api/v1/initiate/simplePayment': " + JSON.stringify(err));
-            if('bithomp' == err) {
-                return { success : false, error: true, message: "We can not contact our XRP Ledger service provider and therefore won't be able to to verify your transaction. Please try again later!"};
-            }
-            else
-                return { success : false, error: true, message: 'Something went wrong. Please check your request'};
-        }
-    });
-
-    fastify.get('/api/v1/initiate/simplePayment/:deviceType', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_PAYLOAD_CREATE_MAX, true) } }, async (request, reply) => {
-        //console.log("simplePayment/ headers: " + JSON.stringify(request.headers));
-        //console.log("simplePayment/ request.params: " + JSON.stringify(request.params));
-        //console.log("body: " + JSON.stringify(request.body));
-        try {
-            let genericPayloadOptions:GenericBackendPostRequestOptions = {};
-
-            let xummPayload:XummTypes.XummPostPayloadBodyJson = {
-                options: {
-                    expire: 5
-                },
-                txjson: {
-                    TransactionType: "Payment"
-                }
-            }
-
-            if(request.params && request.params && (request.params.deviceType === 'app' || request.params.deviceType === 'web')) {
-                genericPayloadOptions.web = 'web' === request.params.deviceType;
-            } else {
-                try {
-                    let parseResult = deviceDetector.parse(request.headers['user-agent'])
-                    //console.log("parsed user agent: " + JSON.stringify(parseResult));
-                    if(parseResult && parseResult.device && parseResult.device.type) {
-                        genericPayloadOptions.web = 'desktop' === parseResult.device.type;
-                    }
-                } catch(err) {
-                    console.log("failed to parse user agent");
-                    console.log(JSON.stringify(err));
-                }
-            }
-
-            let refererURL:string = request.headers.referer;
-            if(refererURL && refererURL.includes('?')) {
-                refererURL = refererURL.substring(0, refererURL.indexOf('?'));
-            }
-
-            let payloadResponse = await xummBackend.submitPayload(xummPayload, request.headers.origin, refererURL, request, genericPayloadOptions);
-            return payloadResponse;
-        } catch(err) {
-            console.log("ERROR '/api/v1/initiate/simplePayment/:deviceType': " + JSON.stringify(err));
-            if('bithomp' == err)
-                return { success : false, error: true, message: "We can not contact our XRP Ledger service provider and therefore won't be able to to verify your transaction. Please try again later!"};
-            else
-                return { success : false, error: true, message: 'Something went wrong. Please check your request'};
-        }
-    });
-
-    fastify.get('/api/v1/initiate/simplePaymentRedirect', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_PAYLOAD_CREATE_MAX, true) } }, async (request, reply) => {
-        //console.log("simplePayment headers: " + JSON.stringify(request.headers));
-        //console.log("simplePayment request.params: " + JSON.stringify(request.params));
-        //console.log("body: " + JSON.stringify(request.body));
-        try {
-            let genericPayloadOptions:GenericBackendPostRequestOptions = {};
-
-            let xummPayload:XummTypes.XummPostPayloadBodyJson = {
-                options: {
-                    expire: 5
-                },
-                txjson: { 
-                    TransactionType: "Payment"
-                }
-            }
-            
-            try {
-                let parseResult = deviceDetector.parse(request.headers['user-agent'])
-                //console.log("parsed user agent: " + JSON.stringify(parseResult));
-                if(parseResult && parseResult.device && parseResult.device.type) {
-                    genericPayloadOptions.web = 'desktop' === parseResult.device.type;
-                }
-            } catch(err) {
-                console.log("failed to parse user agent");
-                console.log(JSON.stringify(err));
-            }
-
-            let refererURL:string = request.headers.referer;
-            if(refererURL && refererURL.includes('?')) {
-                refererURL = refererURL.substring(0, refererURL.indexOf('?'));
-            }
-
-            let payload:XummTypes.XummPostPayloadResponse = await xummBackend.submitPayload(xummPayload, request.headers.origin, refererURL, request, genericPayloadOptions);
-
-            if(payload && payload.next && payload.next.always) {
-                //fastify v5: reply.redirect(url, code) - the old (code, url) order was removed
-                reply.redirect(payload.next.always, 307);
-            } else {
-                reply.send({ success : false, error: true, message: 'Something went wrong. Please check your request'});
-            }
-            
-        } catch(err) {
-            console.log("ERROR '/api/v1/initiate/simplePaymentRedirect': " + JSON.stringify(err));
-            if('bithomp' == err)
-                return { success : false, error: true, message: "We can not contact our XRP Ledger service provider and therefore won't be able to to verify your transaction. Please try again later!"};
-            else
-                return { success : false, error: true, message: 'Something went wrong. Please check your request'};
         }
     });
 
@@ -428,32 +391,6 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/check/payment/:frontendUserId/:payloadId', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_CHECK_MAX) } }, async (request, reply) => {
-        //console.log("request params: " + JSON.stringify(request.params));
-        if(!request.params.frontendUserId)
-            reply.code(400).send('Please provide a frontendUserId. Calls without frontendUserId are not allowed');
-        else if(!request.params.payloadId)
-            reply.code(400).send('Please provide a payload id. Calls without payload id are not allowed');
-        else {
-            try {
-                let payloadInfo:XummTypes.XummGetPayloadResponse = await special.getPayloadInfoForFrontendId(request.headers.origin, request.params, 'payment');
-
-                if(payloadInfo && special.successfullPaymentPayloadValidation(payloadInfo)) {
-                    let validation = await special.validatePaymentOnLedger(payloadInfo, request.headers.origin, getRefererOfCheck(request, false));
-
-                    return validation;
-                }
-
-                //we didn't go into the success:true -> so return false :)
-                return {success : false}
-                
-            } catch(err) {
-                console.log("ERROR '/api/v1/check/payment/:frontendUserId/:payloadId': " + JSON.stringify(err));
-                return { success : false, error: true, message: 'Something went wrong. Please check your request'};
-            }
-        }
-    });
-
     fastify.get('/api/v1/check/payment/referer/:payloadId', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_CHECK_MAX) } }, async (request, reply) => {
         //console.log("request params: " + JSON.stringify(request.params));
         if(!request.params.payloadId)
@@ -473,38 +410,6 @@ export async function registerRoutes(fastify, opts, next) {
                 
             } catch(err) {
                 console.log("ERROR '/api/v1/check/payment/referer/:payloadId': " + JSON.stringify(err));
-                return { success : false, error: true, message: 'Something went wrong. Please check your request'};
-            }
-        }
-    });
-
-    fastify.get('/api/v1/check/payment/referer/:frontendUserId/:payloadId', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_CHECK_MAX) } }, async (request, reply) => {
-        //console.log("request params: " + JSON.stringify(request.params));
-        if(!request.params.frontendUserId)
-            reply.code(400).send('Please provide a frontendUserId. Calls without frontendUserId are not allowed');
-        else if(!request.params.payloadId)
-            reply.code(400).send('Please provide a payload id. Calls without payload id are not allowed');
-        else {
-            try {
-                let refererURL:string = request.query.referer ? request.query.referer : request.headers.referer;
-
-                if(refererURL && refererURL.includes('?')) {
-                    refererURL = refererURL.substring(0, refererURL.indexOf('?'));
-                }
-
-                let payloadInfo:XummTypes.XummGetPayloadResponse = await special.getPayloadInfoForFrontendId(request.headers.origin, request.params, 'payment', refererURL);
-
-                if(payloadInfo && special.successfullPaymentPayloadValidation(payloadInfo)) {
-                    let validation = await special.validatePaymentOnLedger(payloadInfo, request.headers.origin, getRefererOfCheck(request, true));
-
-                    return validation;
-                }
-
-                //we didn't go into the success:true -> so return false :)
-                return {success : false}
-                
-            } catch(err) {
-                console.log("ERROR '/api/v1/check/payment/referer/:frontendUserId/:payloadId': " + JSON.stringify(err));
                 return { success : false, error: true, message: 'Something went wrong. Please check your request'};
             }
         }
@@ -534,38 +439,6 @@ export async function registerRoutes(fastify, opts, next) {
                 return {success : false }
             } catch(err) {
                 console.log("ERROR '/api/v1/check/timed/payment/:payloadId': " + JSON.stringify(err));
-                return { success : false, error: true, message: 'Something went wrong. Please check your request'};
-            }
-        }
-    });
-
-    fastify.get('/api/v1/check/timed/payment/:frontendUserId/:payloadId', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_CHECK_MAX) } }, async (request, reply) => {
-        //console.log("request params: " + JSON.stringify(request.params));
-        if(!request.params.frontendUserId)
-            reply.code(400).send('Please provide a frontendUserId. Calls without frontendUserId are not allowed');
-        else if(!request.params.payloadId)
-            reply.code(400).send('Please provide a payload id. Calls without payload id are not allowed');
-        else {
-            try {
-                let payloadInfo:XummTypes.XummGetPayloadResponse = await special.getPayloadInfoForFrontendId(request.headers.origin, request.params, 'payment');
-
-                if(payloadInfo) {
-                    let refererURL:string = request.headers.referer;
-
-                    if(refererURL && refererURL.includes('?')) {
-                        refererURL = refererURL.substring(0, refererURL.indexOf('?'));
-                    }
-
-                    let validation = await special.validateTimedPaymentPayload(request.headers.origin, refererURL, payloadInfo);
-
-                    return validation;
-                }
-                
-                //we didn't go into the success:true -> so return false :)
-                return {success : false}
-
-            } catch(err) {
-                console.log("ERROR '/api/v1/check/timed/payment/:frontendUserId/:payloadId': " + JSON.stringify(err));
                 return { success : false, error: true, message: 'Something went wrong. Please check your request'};
             }
         }
@@ -602,39 +475,6 @@ export async function registerRoutes(fastify, opts, next) {
         }
     });
 
-    fastify.get('/api/v1/check/timed/payment/referer/:frontendUserId/:payloadId', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_CHECK_MAX) } }, async (request, reply) => {
-        //console.log("request params: " + JSON.stringify(request.params));
-        //console.log("request query: " + JSON.stringify(request.query));
-        if(!request.params.frontendUserId)
-            reply.code(400).send('Please provide a frontendUserId. Calls without frontendUserId are not allowed');
-        else if(!request.params.payloadId)
-            reply.code(400).send('Please provide a payload id. Calls without payload id are not allowed');
-        else {
-            try {
-                let refererURL:string = request.query.referer ? request.query.referer : request.headers.referer;
-
-                if(refererURL && refererURL.includes('?')) {
-                    refererURL = refererURL.substring(0, refererURL.indexOf('?'));
-                }
-
-                let payloadInfo:XummTypes.XummGetPayloadResponse = await special.getPayloadInfoForFrontendId(request.headers.origin, request.params, 'payment', refererURL);
-
-                if(payloadInfo) {
-                    let validation = await special.validateTimedPaymentPayload(request.headers.origin, refererURL, payloadInfo);
-
-                    return validation;
-                }
-
-                //we didn't go into the success:true -> so return false :)
-                return {success : false}
-
-            } catch(err) {
-                console.log("ERROR '/api/v1/check/timed/payment/referer/:frontendUserId/:payloadId': " + JSON.stringify(err));
-                return { success : false, error: true, message: 'Something went wrong. Please check your request'};
-            }
-        }
-    });
-
     fastify.get('/api/v1/check/signin/:payloadId', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_CHECK_MAX) } }, async (request, reply) => {
         //console.log("request params: " + JSON.stringify(request.params));
         if(!request.params.payloadId)
@@ -652,59 +492,6 @@ export async function registerRoutes(fastify, opts, next) {
 
             } catch(err) {
                 console.log("ERROR '/api/v1/check/signin/:payloadId': " + JSON.stringify(err));
-                return { success : false, error: true, message: 'Something went wrong. Please check your request'};
-            }
-        }
-    });
-
-    fastify.get('/api/v1/check/signin/:frontendUserId/:payloadId', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_CHECK_MAX) } }, async (request, reply) => {
-        //console.log("request params: " + JSON.stringify(request.params));
-        if(!request.params.frontendUserId)
-            reply.code(400).send('Please provide a frontendUserId. Calls without frontendUserId are not allowed');
-        else if(!request.params.payloadId)
-            reply.code(400).send('Please provide a payload id. Calls without payload id are not allowed');
-        else {
-            try {
-                let payloadInfo:XummTypes.XummGetPayloadResponse = await special.getPayloadInfoForFrontendId(request.headers.origin, request.params, 'signin');
-
-                if(payloadInfo && special.successfullSignInPayloadValidation(payloadInfo)) {
-                    return {success: true, account: payloadInfo.response.account }
-                }
-                
-                //we didn't go into the success:true -> so return false :)
-                return {success : false, account: (payloadInfo ? payloadInfo.response.account : null) }
-
-            } catch(err) {
-                console.log("ERROR '/api/v1/check/signin/:frontendUserId/:payloadId': " + JSON.stringify(err));
-                return { success : false, error: true, message: 'Something went wrong. Please check your request'};
-            }
-        }
-    });
-
-    fastify.get('/api/v1/check/signin/referer/:frontendUserId/:payloadId', { config: { rateLimit: rateLimitFor(config.RATE_LIMIT_CHECK_MAX) } }, async (request, reply) => {
-        //console.log("request params: " + JSON.stringify(request.params));
-        if(!request.params.frontendUserId)
-            reply.code(400).send('Please provide a frontendUserId. Calls without frontendUserId are not allowed');
-        else if(!request.params.payloadId)
-            reply.code(400).send('Please provide a payload id. Calls without payload id are not allowed');
-        else {
-            try {
-                let refererURL:string = request.query.referer ? request.query.referer : request.headers.referer;
-                if(refererURL && refererURL.includes('?')) {
-                    refererURL = refererURL.substring(0, refererURL.indexOf('?'));
-                }
-
-                let payloadInfo:XummTypes.XummGetPayloadResponse = await special.getPayloadInfoForFrontendId(request.headers.origin, request.params, 'signin', refererURL);
-
-                if(payloadInfo && special.successfullSignInPayloadValidation(payloadInfo)) {
-                    return {success: true, account: payloadInfo.response.account }
-                }
-                
-                //we didn't go into the success:true -> so return false :)
-                return {success : false, account: (payloadInfo ? payloadInfo.response.account : null) }
-
-            } catch(err) {
-                console.log("ERROR '/api/v1/check/signin/referer/:frontendUserId/:payloadId': " + JSON.stringify(err));
                 return { success : false, error: true, message: 'Something went wrong. Please check your request'};
             }
         }
@@ -1196,7 +983,6 @@ async function handleWebhookRequest(request:any): Promise<any> {
 
             if(tmpInfo) {
                 if(payloadInfo && payloadInfo.application && payloadInfo.application.issued_user_token) {
-                    await db.saveUser(origin, payloadInfo.application.uuidv4, tmpInfo.frontendId, payloadInfo.application.issued_user_token);
                     await db.storePayloadForXummId(origin, tmpInfo.referer, payloadInfo.application.uuidv4, payloadInfo.application.issued_user_token, payloadInfo.meta.uuid, payloadInfo.payload.tx_type);
                 }
 

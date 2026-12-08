@@ -69,8 +69,8 @@ export function errorCode(err: any): string {
     return code.length > 0 ? code.substring(0, 40) : "unknown";
 }
 
-//names of fields which are never written to the log: Xumm user tokens, signed transaction blobs, api keys / secrets and other credentials
-const REDACTED_FIELDS:string[] = ['usertoken', 'issuedusertoken', 'token', 'ott', 'jwt', 'authorization', 'cookie', 'setcookie', 'xapikey', 'xapisecret', 'xexecutorkey', 'xresettoken',
+//names of fields which are never written to the log: Xumm user tokens, session ids, signed transaction blobs, api keys / secrets and other credentials
+const REDACTED_FIELDS:string[] = ['session', 'usertoken', 'issuedusertoken', 'token', 'ott', 'jwt', 'authorization', 'cookie', 'setcookie', 'xapikey', 'xapisecret', 'xexecutorkey', 'xresettoken',
                                   'apikey', 'secret', 'password', 'passwd', 'seed', 'familyseed', 'mnemonic', 'privatekey', 'hex', 'txblob', 'signedblob', 'signedtxblob', 'ip'];
 const REDACTED_FIELD_ENDINGS:string[] = ['token', 'secret', 'password', 'apikey'];
 

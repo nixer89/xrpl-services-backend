@@ -97,43 +97,6 @@ export function getValueForReferer(map: any, referer: any, origin: any): any {
     return getOwnValue(map, referer) || getOwnValue(map, origin + '/*') || getOwnValue(map, '*') || undefined;
 }
 
-//limits for the bodies of the xApp event / push relay ('xapp/event', 'xapp/push')
-export const XAPP_RELAY_MAX_USER_TOKEN_LENGTH = 128;
-export const XAPP_RELAY_MAX_SUBTITLE_LENGTH = 300;
-export const XAPP_RELAY_MAX_BODY_LENGTH = 2000;
-export const XAPP_RELAY_MAX_DATA_SIZE = 8192;
-export const XAPP_RELAY_MAX_TOTAL_SIZE = 16384;
-
-//type and size check for the body of the xApp event / push relay. Returns null if the body is accepted, otherwise the reason
-export function validateXappRelayBody(body: any): string {
-    if(body == null || typeof body !== 'object' || Array.isArray(body))
-        return "body has to be a JSON object";
-
-    if(typeof body.user_token !== 'string' || !/^[\x21-\x7e]+$/.test(body.user_token) || body.user_token.length > XAPP_RELAY_MAX_USER_TOKEN_LENGTH)
-        return "user_token has to be a string without spaces (max. " + XAPP_RELAY_MAX_USER_TOKEN_LENGTH + " characters)";
-
-    if(typeof body.subtitle !== 'string' || body.subtitle.length == 0 || body.subtitle.length > XAPP_RELAY_MAX_SUBTITLE_LENGTH)
-        return "subtitle has to be a string (max. " + XAPP_RELAY_MAX_SUBTITLE_LENGTH + " characters)";
-
-    if(body.body != null && (typeof body.body !== 'string' || body.body.length > XAPP_RELAY_MAX_BODY_LENGTH))
-        return "body has to be a string (max. " + XAPP_RELAY_MAX_BODY_LENGTH + " characters)";
-
-    if(body.silent != null && typeof body.silent !== 'boolean')
-        return "silent has to be a boolean";
-
-    try {
-        if(body.data != null && (typeof body.data !== 'object' || Array.isArray(body.data) || Buffer.byteLength(JSON.stringify(body.data), 'utf8') > XAPP_RELAY_MAX_DATA_SIZE))
-            return "data has to be a JSON object (max. " + XAPP_RELAY_MAX_DATA_SIZE + " bytes)";
-
-        if(Buffer.byteLength(JSON.stringify(body), 'utf8') > XAPP_RELAY_MAX_TOTAL_SIZE)
-            return "request is too large (max. " + XAPP_RELAY_MAX_TOTAL_SIZE + " bytes)";
-    } catch(err) {
-        return "body has to be a JSON object";
-    }
-
-    return null;
-}
-
 export function normalizeIpAddress(ip: any): string {
     if(typeof ip !== 'string')
         return '';
