@@ -1,5 +1,6 @@
 import * as net from 'net';
 import { CLOUDFLARE_IP_RANGES_DEFAULT, parseIpRange } from './ipRanges';
+import { EnforcementMode, isTurnstileTestSecret, parseEnforcementMode } from './session';
 
 export const XUMM_API_URL = process.env.XUMM_API_URL || 'https://xumm.app/api/v1/platform/';
 export const BITHOMP_API_TOKEN = process.env.BITHOMP_API_TOKEN;
@@ -69,13 +70,13 @@ export const CLOUDFLARE_IP_RANGES = process.env.CLOUDFLARE_IP_RANGES !== undefin
 //rate limits: requests per minute and client address. All routes without an own limit share RATE_LIMIT_GLOBAL_MAX, every route with an own limit has an own counter
 export const RATE_LIMIT_NAMESPACE = process.env.RATE_LIMIT_NAMESPACE || 'xahau-services-backend-rl-';
 export const RATE_LIMIT_GLOBAL_MAX = rateLimitSetting('RATE_LIMIT_GLOBAL_MAX', 1200);
-//payload creation ('platform/payload', 'initiate/simplePayment*'). Three times this value for the known address ranges in api.ts
+//payload creation ('platform/payload') and sessions for websites ('session'), each with an own counter. Three times this value for the known address ranges in api.ts
 export const RATE_LIMIT_PAYLOAD_CREATE_MAX = rateLimitSetting('RATE_LIMIT_PAYLOAD_CREATE_MAX', 30);
 //payload read / cancel by id
 export const RATE_LIMIT_PAYLOAD_READ_MAX = rateLimitSetting('RATE_LIMIT_PAYLOAD_READ_MAX', 300);
 //'check/*', 'xrpl/validatetx', 'escrow/*', 'escrows', 'statistics/escrows/*'
 export const RATE_LIMIT_CHECK_MAX = rateLimitSetting('RATE_LIMIT_CHECK_MAX', 300);
-//'platform/xapp/*'. Three times this value for the known address ranges on 'xapp/event' and 'xapp/push'
+//'platform/xapp/ott/*'
 export const RATE_LIMIT_XAPP_MAX = rateLimitSetting('RATE_LIMIT_XAPP_MAX', 30);
 export const RATE_LIMIT_SEVDESK_MAX = rateLimitSetting('RATE_LIMIT_SEVDESK_MAX', 300);
 export const RATE_LIMIT_UNLCHECKER_MAX = rateLimitSetting('RATE_LIMIT_UNLCHECKER_MAX', 10);
@@ -85,6 +86,32 @@ export const RATE_LIMIT_RESET_MAX = rateLimitSetting('RATE_LIMIT_RESET_MAX', 5);
 //webhooks are sent by the servers of Xumm (and forwarded between the backends), so many of them come from the same address
 export const RATE_LIMIT_WEBHOOK_MAX = rateLimitSetting('RATE_LIMIT_WEBHOOK_MAX', 6000);
 
+//sessions for creating sign requests (rules: util/session.ts). The 'Origin' header of a request only says which application is meant, the permission comes
+//from a session: a website gets one for a Cloudflare Turnstile token ('POST /api/v1/session'), an xApp for the one time token of Xaman ('platform/xapp/ott/*').
+//SESSION_ENFORCEMENT:
+// - 'off' (default): sessions are issued, nothing is checked
+// - 'log': requests are served as before. Every request which 'enforce' would refuse writes one log line ('SESSION CHECK: ...')
+// - 'enforce': a sign request needs a session. An application can only use the options 'isRawTrx' / 'issuing' and the transaction types
+//   which are set for it in the AllowedOrigins collection (allowRawTrx, allowIssuing, allowedTransactionTypes)
+export const SESSION_ENFORCEMENT:EnforcementMode = parseEnforcementMode(process.env.SESSION_ENFORCEMENT) || 'off';
+//secret key of the Turnstile widget (Cloudflare dashboard). Not set: no session is issued for websites. The value is never written to the log
+export const TURNSTILE_SECRET_KEY = (process.env.TURNSTILE_SECRET_KEY || '').trim();
+//development only: set to "true" to use one of the test secret keys which Cloudflare publishes (they accept a dummy token which everybody knows,
+//and the host of the token is not compared). Without it the server does not start with such a key
+export const TURNSTILE_ALLOW_TEST_KEYS = process.env.TURNSTILE_ALLOW_TEST_KEYS === "true";
+//lifetime of a session in seconds, and the number of sign requests of one session (website / xApp).
+//The XRPL and the Xahau instance share the sessions (same redis): use the same values on both
+export const SESSION_TTL_SECONDS = rateLimitSetting('SESSION_TTL_SECONDS', 1800);
+export const SESSION_MAX_PAYLOADS_WEB = rateLimitSetting('SESSION_MAX_PAYLOADS_WEB', 20);
+export const SESSION_MAX_PAYLOADS_XAPP = rateLimitSetting('SESSION_MAX_PAYLOADS_XAPP', 100);
+//refused requests are written to the log ('SESSION CHECK: refused ...'). One ALERT line is written when more than REFUSAL_ALERT_THRESHOLD
+//of them were refused within REFUSAL_ALERT_WINDOW_SECONDS
+export const REFUSAL_ALERT_THRESHOLD = rateLimitSetting('REFUSAL_ALERT_THRESHOLD', 50);
+export const REFUSAL_ALERT_WINDOW_SECONDS = rateLimitSetting('REFUSAL_ALERT_WINDOW_SECONDS', 600);
+
+const SESSION_NUMBER_SETTINGS:string[] = ['SESSION_TTL_SECONDS', 'SESSION_MAX_PAYLOADS_WEB', 'SESSION_MAX_PAYLOADS_XAPP', 'REFUSAL_ALERT_THRESHOLD', 'REFUSAL_ALERT_WINDOW_SECONDS'];
+
+//a positive whole number from the environment (used for the rate limits and for the session settings)
 function rateLimitSetting(name: string, fallback: number): number {
     let value:string = process.env[name];
 
@@ -194,6 +221,23 @@ export function validateConfig(): string[] {
             errors.push(RATE_LIMIT_SETTINGS[i] + " has to be a positive whole number (requests per minute)");
     }
 
+    for(let i = 0; i < SESSION_NUMBER_SETTINGS.length; i++) {
+        let value:string = process.env[SESSION_NUMBER_SETTINGS[i]];
+
+        if(value != null && value.trim().length > 0 && !/^[1-9][0-9]{0,8}$/.test(value.trim()))
+            errors.push(SESSION_NUMBER_SETTINGS[i] + " has to be a positive whole number");
+    }
+
+    if(parseEnforcementMode(process.env.SESSION_ENFORCEMENT) == null)
+        errors.push("SESSION_ENFORCEMENT has to be 'off', 'log' or 'enforce'");
+
+    //the value of the key is never printed
+    if(TURNSTILE_SECRET_KEY && !/^[\x21-\x7e]+$/.test(TURNSTILE_SECRET_KEY))
+        errors.push("TURNSTILE_SECRET_KEY contains characters which can not be part of a secret key (use the key as it is shown in the Cloudflare dashboard)");
+
+    if(isTurnstileTestSecret(TURNSTILE_SECRET_KEY) && !TURNSTILE_ALLOW_TEST_KEYS)
+        errors.push("TURNSTILE_SECRET_KEY is one of the published test keys of Cloudflare: they accept a dummy token which everybody knows. Use the secret key of the widget (development only: TURNSTILE_ALLOW_TEST_KEYS=true)");
+
     if(!/^[A-Za-z0-9_:.-]{1,64}$/.test(RATE_LIMIT_NAMESPACE))
         errors.push("RATE_LIMIT_NAMESPACE can only contain letters, numbers and the characters _ : . -");
 
@@ -235,6 +279,12 @@ export function configWarnings(): string[] {
 
     if(CLOUDFLARE_IP_RANGES.length == 0)
         warnings.push("CLOUDFLARE_IP_RANGES is empty: the headers 'cf-connecting-ip' and 'cf-ipcountry' are never used. The client address is the one the reverse proxy tells in 'x-real-ip'");
+
+    if(SESSION_ENFORCEMENT === 'enforce' && !TURNSTILE_SECRET_KEY)
+        warnings.push("SESSION_ENFORCEMENT is 'enforce' and TURNSTILE_SECRET_KEY is not set: websites can NOT get a session, all their sign requests are refused");
+
+    if(TURNSTILE_ALLOW_TEST_KEYS)
+        warnings.push("TURNSTILE_ALLOW_TEST_KEYS is set: the test secret keys of Cloudflare are accepted. This is a development setting, do not use it on a production server");
 
     if(ESCROW_SERVICE_ORIGINS.length == 0)
         warnings.push("ESCROW_SERVICE_ORIGINS is empty: no application can register an escrow for the auto release service");

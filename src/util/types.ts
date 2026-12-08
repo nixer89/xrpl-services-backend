@@ -6,7 +6,6 @@ export interface GenericBackendPostRequest {
 }
 
 export interface GenericBackendPostRequestOptions {
-    frontendId?: string,
     web?: boolean,
     pushDisabled?: boolean,
     referer?: string,
@@ -49,7 +48,13 @@ export interface AllowedOrigins {
     destinationTag?: number,
     fixAmount?: any,
     payloadValidationTimeframe?: any,
-    return_urls?: any[]
+    return_urls?: any[],
+    //what the application is allowed to request when it creates a sign request (see checkPayloadPermissions in util/session.ts)
+    //options.isRawTrx / options.issuing (they switch off the destination account and amount which the server sets for payments). Missing: not allowed
+    allowRawTrx?: boolean,
+    allowIssuing?: boolean,
+    //transaction types of the sign requests (upper / lower case is ignored). Missing: all types
+    allowedTransactionTypes?: string[]
 }
 
 export interface ApplicationApiKeys {

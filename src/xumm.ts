@@ -6,6 +6,7 @@ import { GenericBackendPostRequestOptions, AllowedOrigins } from './util/types';
 import { getValueForReferer, ClientInfo } from './util/security';
 import { getRequestClient } from './util/clientAddress';
 import { clean, errorCode, redactedLog } from './util/logging';
+import { stripCallerUserToken } from './util/session';
 
 require('log-timestamp');
 
@@ -43,11 +44,13 @@ export class Xumm {
     }
 
     async submitPayload(payload:XummTypes.XummPostPayloadBodyJson, origin:string, referer: string, req:any, options?:GenericBackendPostRequestOptions): Promise<XummTypes.XummPostPayloadResponse> {
-        //trying to resolve xumm user if from given frontendId:
         //console.log("received payload: " + JSON.stringify(payload));
         //console.log("received options: " + JSON.stringify(options));
-        
-        let frontendId:string;
+
+        //a user token which the caller put into the payload is never used. The only way to a push notification is the lookup
+        //by XRPL account below, and only if the operator enabled it (ALLOW_PUSH_BY_XRPL_ACCOUNT)
+        stripCallerUserToken(payload);
+
         let xrplAccount:string;
         let pushDisabled:boolean = options && options.pushDisabled;
         let appId = await this.db.getAppIdForOrigin(origin);
@@ -60,14 +63,6 @@ export class Xumm {
         }
 
         try {
-
-            //get xummId by frontendId
-            if(options && (frontendId = options.frontendId) && !pushDisabled) {
-                let xummId:string = await this.db.getXummId(appId, options.frontendId);
-                if(xummId && xummId.trim().length > 0)
-                    payload.user_token = xummId; 
-            }
-
             //get xummId by xrplAccount
             //security: XRPL accounts are public, so a caller supplied account is no proof that the caller owns the push token.
             //the token is only attached when the operator explicitly enabled it (ALLOW_PUSH_BY_XRPL_ACCOUNT). Otherwise: no push, user scans the QR code / opens the sign link.
@@ -194,29 +189,20 @@ export class Xumm {
             //console.log("[XUMM]: payload submitted successfully: " + payloadResponse.uuid);
 
             //don't block the response (not awaited). Stored right away so a fast webhook finds the temp info
-            this.storePayloadInfo(origin, referer, frontendId, appId, payload, payloadResponse).catch(err => { console.log("Error storePayloadInfo"); console.log(err); });
+            this.storePayloadInfo(origin, referer, appId, payload, payloadResponse).catch(err => { console.log("Error storePayloadInfo"); console.log(err); });
         }
 
         return payloadResponse;
     }
 
-    async storePayloadInfo(origin:string, referer: string, frontendId: string, appId: string, payload: XummTypes.XummPostPayloadBodyJson, payloadResponse: XummTypes.XummPostPayloadResponse) {
-        //saving payloadId to frontendId
-        try {
-            if(frontendId && payloadResponse && payloadResponse.uuid) {
-                await this.db.storePayloadForFrontendId(origin, referer, appId, frontendId, payloadResponse.uuid, payload.txjson.TransactionType);
-            }
-        } catch(err) {
-            console.log("Error saving PayloadForFrontendId");
-            console.log(JSON.stringify(err));
-        }
+    async storePayloadInfo(origin:string, referer: string, appId: string, payload: XummTypes.XummPostPayloadBodyJson, payloadResponse: XummTypes.XummPostPayloadResponse) {
         try {
             let expiresMinutes = payload?.options?.expire ? payload.options.expire : 1440;
 
             let expiresAt:Date = new Date();
             expiresAt.setMinutes(expiresAt.getMinutes()+expiresMinutes);
 
-            await this.db.saveTempInfo({origin: origin, referer: referer, frontendId: frontendId, applicationId: appId, xummUserId: payload.user_token, payloadId: payloadResponse.uuid, expires: expiresAt.toISOString()});
+            await this.db.saveTempInfo({origin: origin, referer: referer, applicationId: appId, xummUserId: payload.user_token, payloadId: payloadResponse.uuid, expires: expiresAt.toISOString()});
         } catch(err) {
             console.log("Error saving TempInfo");
             console.log(JSON.stringify(err));
@@ -279,26 +265,6 @@ export class Xumm {
         let ottData = await this.callXumm(appId, "xapp/ott/"+encodeURIComponent(token)+"/"+encodeURIComponent(hash), "GET");
         //console.log("getxAppOTT response: " + JSON.stringify(ottData))
         return ottData;
-    }
-
-    async sendxAppEvent(origin: string, data: any): Promise<any> {
-        let appId:string = await this.db.getAppIdForOrigin(origin);
-        if(!appId)
-            return null;
-
-        let xappEventResponse = await this.callXumm(appId, "xapp/event", "POST", data);
-        //console.log("sendxAppEvent response: " + JSON.stringify(xappEventResponse))
-        return xappEventResponse;
-    }
-
-    async sendxAppPush(origin: string, data: any): Promise<any> {
-        let appId:string = await this.db.getAppIdForOrigin(origin);
-        if(!appId)
-            return null;
-
-        let xappPushResponse = await this.callXumm(appId, "xapp/push", "POST", data);
-        //console.log("sendxAppPush response: " + JSON.stringify(xappPushResponse))
-        return xappPushResponse;
     }
 
     async callXumm(applicationId:string, path:string, method:string, body?:any, addInfo? :string): Promise<any> {

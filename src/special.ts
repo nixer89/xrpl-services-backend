@@ -49,24 +49,6 @@ export class Special {
         this.xummBackend.resetDBCache();
     }
 
-    async validFrontendUserIdToPayload(origin:string, requestParams:any, payloadType: string, referer?: string): Promise<boolean> {
-        let frontendUserId:string = requestParams.frontendUserId
-        let payloadId:string = requestParams.payloadId;
-    
-        if(frontendUserId && payloadId)
-            return this.validateFrontendIdToPayloadId(await this.db.getAppIdForOrigin(origin), frontendUserId, payloadId,payloadType, referer);
-        else
-            return false;
-    }
-    
-    async getPayloadInfoForFrontendId(origin: string, requestParams:any, payloadType: string, referer?: string): Promise<XummTypes.XummGetPayloadResponse> {
-        if(await this.validFrontendUserIdToPayload(origin, requestParams,payloadType, referer)) {
-            return this.xummBackend.getPayloadInfoByOrigin(origin, requestParams.payloadId, "getPayloadInfoForFrontendId")
-        } else {
-            return null;
-        }
-    }
-    
     basicPayloadInfoValidation(payloadInfo: XummTypes.XummGetPayloadResponse): boolean {
         return payloadInfo && payloadInfo.meta && payloadInfo.payload && payloadInfo.response
             && payloadInfo.meta.exists && payloadInfo.meta.resolved && payloadInfo.meta.signed;
@@ -153,18 +135,6 @@ export class Special {
         } else {
             return { success: false, testnet: false, error: true, message: "invalid payload or transaction not successfull", account: payloadInfo.response.account}
         }
-    }
-
-    async validateFrontendIdToPayloadId(applicationId: string, frontendUserId: string, payloadId: string, payloadType: string, referer?: string): Promise<boolean> {
-        let payloadIdsForFrontendId:string[];
-        if(referer)
-            payloadIdsForFrontendId = await this.db.getPayloadIdsByFrontendIdForApplicationAndReferer(referer, applicationId, frontendUserId, payloadType);
-        else
-            payloadIdsForFrontendId = await this.db.getPayloadIdsByFrontendIdForApplication(applicationId, frontendUserId, payloadType);
-
-        //console.log("payloadIdsForFrontendId: " + JSON.stringify(payloadIdsForFrontendId));
-        //console.log(payloadIdsForFrontendId.includes(payloadId));
-        return payloadIdsForFrontendId.includes(payloadId);
     }
 
     async validateXummIdToPayloadId(applicationId: string, xummUserId: string, payloadId: string, payloadType: string, referer?: string): Promise<boolean> {
