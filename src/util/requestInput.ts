@@ -18,3 +18,43 @@ export function refererFromHeader(header: unknown): string {
 export function isRefererOptionTooLong(options: any): boolean {
     return options != null && typeof options === 'object' && typeof options.referer === 'string' && options.referer.length > MAX_REFERER_LENGTH;
 }
+
+function isPlainObject(value: unknown): boolean {
+    return value != null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function has(value: any, field: string): boolean {
+    return Object.prototype.hasOwnProperty.call(value, field);
+}
+
+//the payload of a sign request has to carry its transaction as 'txjson' with a transaction type: every check of the server
+//(forced destination and amount, address and country of the payer, permissions of the application) reads 'txjson'.
+//null: accepted. Otherwise the reason (fixed text, no value of the request)
+export function payloadShapeProblem(payload: unknown): string {
+    if(!isPlainObject(payload))
+        return "payload is not an object";
+
+    const body:any = payload;
+
+    if(has(body, 'txblob'))
+        return "txblob is not accepted, use txjson";
+
+    if(!isPlainObject(body.txjson))
+        return "txjson is not an object";
+
+    if(typeof body.txjson.TransactionType !== 'string' || body.txjson.TransactionType.length == 0)
+        return "txjson.TransactionType is missing";
+
+    if(has(body, 'options') && !isPlainObject(body.options))
+        return "options is not an object";
+
+    if(has(body, 'custom_meta')) {
+        if(!isPlainObject(body.custom_meta))
+            return "custom_meta is not an object";
+
+        if(has(body.custom_meta, 'blob') && !isPlainObject(body.custom_meta.blob))
+            return "custom_meta.blob is not an object";
+    }
+
+    return null;
+}
