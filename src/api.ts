@@ -846,6 +846,12 @@ function isWebhookTimestampFresh(timestamp:any): boolean {
     return Math.abs(Date.now() - timestampMs) <= WEBHOOK_MAX_AGE_MS;
 }
 
+//the signature headers of Xaman: a timestamp of digits only and a SHA-1 HMAC (40 hexadecimal characters). Only a call with both is passed on
+//to the Xahau backend, which verifies the signature itself
+function hasXummSignatureHeaders(timestamp:any, signature:any): boolean {
+    return typeof timestamp === 'string' && /^[0-9]{1,20}$/.test(timestamp) && typeof signature === 'string' && /^[0-9a-fA-F]{40}$/.test(signature);
+}
+
 async function processWebhookCall(request:any, reply:any): Promise<any> {
     try {
         //verify webhook call
@@ -891,7 +897,10 @@ async function processWebhookCall(request:any, reply:any): Promise<any> {
                 forwardToXahau = false;
         }
 
-        if(forwardToXahau) {
+        if(forwardToXahau && !hasXummSignatureHeaders(timestamp, signature)) {
+            //can not be a call of Xaman: not passed on, answered like every other call which can not be verified
+            console.log("WEBHOOK FOR XAHAU WITHOUT VALID SIGNATURE HEADERS. NOT FORWARDED!");
+        } else if(forwardToXahau) {
             console.log("FOUND WEBHOOK CALL FOR XAHAU:")
             console.log("Network: " + clean(jsonBody?.custom_meta?.blob?.network, 20));
 
