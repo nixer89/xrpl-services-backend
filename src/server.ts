@@ -6,7 +6,7 @@ import * as scheduler from 'node-schedule';
 import pino from 'pino';
 import { isOriginAllowed, safeEqual, filterAllowedOrigins, isHeadRequestToApi, ClientInfo } from './util/security';
 import { getRequestClient } from './util/clientAddress';
-import { alertLog, clean } from './util/logging';
+import { alertLog, clean, errorCode } from './util/logging';
 import { createRedisClient } from './util/redisClient';
 import { watchCommandErrors } from './util/redisWatch';
 import { escrowServiceConfigProblems } from './util/escrowService';
@@ -353,15 +353,17 @@ const start = async () => {
 
         try {
           await fastify.listen({ port: Number(config.SERVER_PORT), host: config.SERVER_HOST });
-
-          console.log("http://localhost:"+config.SERVER_PORT);
-
-          fastify.ready(err => {
-            if (err) throw err
-        });
         } catch(err) {
-          console.log('Error starting server:', err)
+          //a worker without its port serves nothing: it ends (exit code 1) so pm2 starts it again. No timer and no job is started
+          console.log("Error starting server, port " + config.SERVER_PORT + " could not be opened. Code: " + errorCode(err));
+          process.exit(1);
         }
+
+        console.log("http://localhost:"+config.SERVER_PORT);
+
+        fastify.ready(err => {
+          if (err) throw err
+        });
 
         //escrow auto release: paid escrows which are not registered yet are tried again by this worker
         apiRoute.startEscrowPaymentSweep();
