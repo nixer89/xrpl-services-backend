@@ -5,6 +5,7 @@ import * as Special from './special';
 import * as config from './util/config';
 import { XummTypes } from 'xumm-sdk';
 import { isDesktopUserAgent } from './util/userAgent';
+import { MAX_REFERER_LENGTH, isRefererOptionTooLong, refererFromHeader } from './util/requestInput';
 import { AllowedOrigins, EscrowRegistration, TransactionValidation } from './util/types';
 import { XummGetPayloadResponse } from 'xumm-sdk/dist/src/types';
 import * as crypto from 'crypto';
@@ -185,6 +186,9 @@ export async function registerRoutes(fastify, opts, next) {
                     || (request.body.options.referer != null && typeof request.body.options.referer !== 'string')))
             //only strings are allowed as database lookup keys (no objects / mongo operators)
             reply.code(400).send('Invalid options. xrplAccount and referer have to be strings');
+        else if(isRefererOptionTooLong(request.body.options))
+            //it is stored with the sign request
+            reply.code(400).send('Invalid options. referer can have at most ' + MAX_REFERER_LENGTH + ' characters');
         else if(!(await requireSession(request, reply, 'POST /api/v1/platform/payload', {payload: request.body.payload, options: request.body.options})))
             //refused (session, options, transaction type or instruction text): the answer has been sent, nothing is sent to Xaman
             return reply;
@@ -199,10 +203,8 @@ export async function registerRoutes(fastify, opts, next) {
                     }
                 }
 
-                let refererURL:string = request.headers.referer;
-                if(refererURL && refererURL.includes('?')) {
-                    refererURL = refererURL.substring(0, refererURL.indexOf('?'));
-                }
+                //without query string. A header which is too long is treated as not sent
+                let refererURL:string = refererFromHeader(request.headers.referer);
 
                 let payloadResponse = await xummBackend.submitPayload(request.body.payload, request.headers.origin, refererURL, request, request.body.options);
                 

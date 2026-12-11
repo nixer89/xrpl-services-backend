@@ -11,7 +11,7 @@
     "scan:autorelease-payments": "tsc && node dist/scripts/scanAutoReleasePayments.js",
     "postinstall": "sh ./src/doc/updateSwaggerVersion.sh",
     "set:origin-permissions": "tsc && node dist/scripts/setOriginPermissions.js",
-    "test": "tsc && node --test dist/util/session.test.js dist/util/userAgent.test.js dist/scripts/setOriginPermissions.test.js"
+    "test": "tsc && node --test dist/util/session.test.js dist/util/userAgent.test.js dist/util/requestInput.test.js dist/scripts/setOriginPermissions.test.js"
   },
   "repository": {
     "type": "git",
