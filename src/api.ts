@@ -841,7 +841,7 @@ function isWebhookTimestampFresh(timestamp:any): boolean {
 
     if(!Number.isFinite(value) || value <= 0) {
         //unknown format: do not block webhooks because of it, but make it visible in the logs
-        console.log("WEBHOOK: unexpected timestamp format: " + JSON.stringify(timestamp));
+        console.log("WEBHOOK: unexpected timestamp format: " + clean(timestamp, 40));
         return true;
     }
 
@@ -878,7 +878,7 @@ async function processWebhookCall(request:any, reply:any): Promise<any> {
                 console.log("HMAC NOT VERFIED. DENY ACCESS!");
             } else if(!isWebhookTimestampFresh(timestamp)) {
                 //the timestamp is part of the signed data, so it can only be checked after the signature
-                console.log("WEBHOOK TIMESTAMP TOO OLD. DENY ACCESS! timestamp: " + JSON.stringify(timestamp));
+                console.log("WEBHOOK TIMESTAMP TOO OLD. DENY ACCESS! timestamp: " + clean(timestamp, 40));
             } else {
                 //request has been verified successfully. Reply first and handle it in the background:
                 //ledger validation, sevdesk and escrow calls can take a while and Xumm (or the forwarding XRPL backend) should not time out
@@ -888,12 +888,13 @@ async function processWebhookCall(request:any, reply:any): Promise<any> {
                 });
             }
         } else if(!appSecret) {
-            console.log("NO APP SECRET FOUND FOR APP ID: " + JSON.stringify(appId));
+            console.log("NO APP SECRET FOUND FOR APP ID: " + clean(appId, 60));
         }
 
         return reply.status(200).send({ status: 200 });
     } catch (error) {
-        console.error(error);
+        //only a code: the message of an error can contain values of the request
+        console.log("ERROR '/api/v1/webhook': " + errorCode(error));
         return reply.status(500).send({ error: "Something went wrong." });
     }
 }

@@ -2,7 +2,7 @@ import { MongoClient, Collection } from 'mongodb';
 import { AllowedOrigins, ApplicationApiKeys, UserIdCollection, FrontendIdPayloadCollection, XummIdPayloadCollection, XrplAccountPayloadCollection, StatisticsCollection, TrustSetCollection, TransactionSevdeskCollection, EscrowPaymentCollection } from './util/types';
 
 import { getOwnValue } from './util/security';
-import { errorCode } from './util/logging';
+import { clean, errorCode } from './util/logging';
 import * as config from './util/config';
 
 require('log-timestamp');
@@ -260,9 +260,8 @@ export class DB {
             return null;
 
         } catch(err) {
-            console.log("[DB]: error getAppIdForOrigin");
-            console.log(JSON.stringify(err));
-            console.log("input origin: " + origin);
+            console.log("[DB]: error getAppIdForOrigin. Code: " + errorCode(err));
+            console.log("input origin: " + clean(origin, 200));
 
             return null;
         }
