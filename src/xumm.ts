@@ -91,7 +91,7 @@ export class Xumm {
                             let possibleError:any = latestPayloadInfo;
                             if(possibleError && possibleError.error && possibleError.error.code && possibleError.error.code == 404) {
                                 this.db.deletePayloadIdsByXrplAccountForApplication(appId, xrplAccount, 'signin')
-                                console.log("emptied payloads for " + xrplAccount + " and transaction SignIn");
+                                console.log("emptied payloads for " + clean(xrplAccount, 40) + " and transaction SignIn");
                             }
                         }
                     }
@@ -111,7 +111,7 @@ export class Xumm {
                                 let possibleError:any = latestPayloadInfo;
                                 if(possibleError && possibleError.error && possibleError.error.code && possibleError.error.code == 404) {
                                     await this.db.deletePayloadIdsByXrplAccountForApplication(appId, xrplAccount, payload.txjson.TransactionType)
-                                    console.log("emptied payloads for " + xrplAccount + " and transaction " + payload.txjson.TransactionType);
+                                    console.log("emptied payloads for " + clean(xrplAccount, 40) + " and transaction " + clean(payload.txjson.TransactionType, 40));
                                 }
                             }
                         }
@@ -178,8 +178,10 @@ export class Xumm {
             }
             
         } catch(err) {
-            console.log("err creating payload request")
-            console.log(err);
+            //the checks above did not run completely: nothing is sent to Xaman and nothing is stored.
+            //Only a code is logged: the message of the error can contain values of the request
+            console.log("err creating payload request, nothing sent. Code: " + errorCode(err));
+            throw new Error("payload could not be checked");
         }
 
         //console.log("[XUMM]: payload to send:" + JSON.stringify(payload));
@@ -189,7 +191,7 @@ export class Xumm {
             //console.log("[XUMM]: payload submitted successfully: " + payloadResponse.uuid);
 
             //don't block the response (not awaited). Stored right away so a fast webhook finds the temp info
-            this.storePayloadInfo(origin, referer, appId, payload, payloadResponse).catch(err => { console.log("Error storePayloadInfo"); console.log(err); });
+            this.storePayloadInfo(origin, referer, appId, payload, payloadResponse).catch(err => { console.log("Error storePayloadInfo. Code: " + errorCode(err)); });
         }
 
         return payloadResponse;
@@ -204,8 +206,7 @@ export class Xumm {
 
             await this.db.saveTempInfo({origin: origin, referer: referer, applicationId: appId, xummUserId: payload.user_token, payloadId: payloadResponse.uuid, expires: expiresAt.toISOString()});
         } catch(err) {
-            console.log("Error saving TempInfo");
-            console.log(JSON.stringify(err));
+            console.log("Error saving TempInfo. Code: " + errorCode(err));
         }
     }
 

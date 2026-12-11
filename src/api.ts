@@ -5,7 +5,7 @@ import * as Special from './special';
 import * as config from './util/config';
 import { XummTypes } from 'xumm-sdk';
 import { isDesktopUserAgent } from './util/userAgent';
-import { MAX_REFERER_LENGTH, isRefererOptionTooLong, refererFromHeader } from './util/requestInput';
+import { MAX_REFERER_LENGTH, isRefererOptionTooLong, payloadShapeProblem, refererFromHeader } from './util/requestInput';
 import { AllowedOrigins, EscrowRegistration, TransactionValidation } from './util/types';
 import { XummGetPayloadResponse } from 'xumm-sdk/dist/src/types';
 import * as crypto from 'crypto';
@@ -190,6 +190,9 @@ export async function registerRoutes(fastify, opts, next) {
         else if(isRefererOptionTooLong(request.body.options))
             //it is stored with the sign request
             reply.code(400).send('Invalid options. referer can have at most ' + MAX_REFERER_LENGTH + ' characters');
+        else if(payloadShapeProblem(request.body.payload))
+            //the checks of the server read 'txjson': a payload without it (or with parts which are not objects) is not sent to Xaman
+            reply.code(400).send('Invalid payload. ' + payloadShapeProblem(request.body.payload));
         else if(!(await requireSession(request, reply, 'POST /api/v1/platform/payload', {payload: request.body.payload, options: request.body.options})))
             //refused (session, options, transaction type or instruction text): the answer has been sent, nothing is sent to Xaman
             return reply;
@@ -211,7 +214,8 @@ export async function registerRoutes(fastify, opts, next) {
                 
                 return payloadResponse;
             } catch (err) {
-                console.log("ERROR '/api/v1/platform/payload': " + JSON.stringify(err));
+                //only a code: the message of an error can contain values of the request
+                console.log("ERROR '/api/v1/platform/payload': " + ('bithomp' == err ? "bithomp" : errorCode(err)));
                 if('bithomp' == err) {
                     return { success : false, error: true, message: "We can not contact our XRP Ledger service provider and therefore won't be able to to verify your transaction. Please try again later!"};
                 }
