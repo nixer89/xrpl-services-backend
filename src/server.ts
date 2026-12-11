@@ -263,8 +263,8 @@ const start = async () => {
           }
 
           //reject with 403 instead of a generic 500: fastify logs errors with a 4xx statusCode at info level (no stack trace at level 'warn').
-          //origin is JSON encoded so a crafted header can not inject fake log lines
-          console.log("CORS: origin not allowed: " + JSON.stringify(origin));
+          //shortened and without line breaks, so a crafted header can not write long or fake log lines
+          console.log("CORS: origin not allowed: " + clean(origin, 200));
           const originError:any = new Error("Origin not allowed");
           originError.statusCode = 403;
           cb(originError, false);

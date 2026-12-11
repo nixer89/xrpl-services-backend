@@ -836,7 +836,7 @@ function isWebhookTimestampFresh(timestamp:any): boolean {
 
     if(!Number.isFinite(value) || value <= 0) {
         //unknown format: do not block webhooks because of it, but make it visible in the logs
-        console.log("WEBHOOK: unexpected timestamp format: " + JSON.stringify(timestamp));
+        console.log("WEBHOOK: unexpected timestamp format: " + clean(timestamp, 40));
         return true;
     }
 
@@ -868,7 +868,7 @@ async function processWebhookCall(request:any, reply:any): Promise<any> {
 
             //the timestamp is part of the signed data, so it can only be checked after the signature
             if(verified && !isWebhookTimestampFresh(timestamp)) {
-                console.log("WEBHOOK TIMESTAMP TOO OLD. DENY ACCESS! timestamp: " + JSON.stringify(timestamp));
+                console.log("WEBHOOK TIMESTAMP TOO OLD. DENY ACCESS! timestamp: " + clean(timestamp, 40));
                 verified = false;
             }
         }
@@ -893,7 +893,7 @@ async function processWebhookCall(request:any, reply:any): Promise<any> {
 
         if(forwardToXahau) {
             console.log("FOUND WEBHOOK CALL FOR XAHAU:")
-            console.log("Network: " + jsonBody?.custom_meta?.blob?.network);
+            console.log("Network: " + clean(jsonBody?.custom_meta?.blob?.network, 20));
 
             //the Xahau backend verifies the call itself and replies right after that, so this does not take long.
             //if the forward fails, an error is returned so Xumm can deliver the webhook again
@@ -917,7 +917,8 @@ async function processWebhookCall(request:any, reply:any): Promise<any> {
 
         return reply.status(200).send({ status: 200 });
     } catch (error) {
-        console.error(error);
+        //only a code: the message of an error can contain values of the request
+        console.log("ERROR '/api/v1/webhook': " + errorCode(error));
         return reply.status(500).send({ error: "Something went wrong." });
     }
 }
