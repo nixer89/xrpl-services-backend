@@ -4,7 +4,7 @@ import * as Db from './db';
 import * as Special from './special';
 import * as config from './util/config';
 import { XummTypes } from 'xumm-sdk';
-import DeviceDetector = require("device-detector-js");
+import { isDesktopUserAgent } from './util/userAgent';
 import { AllowedOrigins, EscrowRegistration, TransactionValidation } from './util/types';
 import { XummGetPayloadResponse } from 'xumm-sdk/dist/src/types';
 import * as crypto from 'crypto';
@@ -24,7 +24,6 @@ require('log-timestamp');
 let xummBackend = new Xumm.Xumm();
 let db = new Db.DB();
 let special = new Special.Special();
-let deviceDetector = new DeviceDetector();
 
 let ipRanges:string[] = ["76.201.20.","76.201.21.","76.201.22.","76.201.23.","120.29.68.","212.117.20.","169.0.102.","61.57.124.", "61.57.125.","61.57.12.","61.57.127.","121.54.10.","175.176.49.", "211.176.124.", "211.176.125.",
                          "211.176.126.", "211.176.127.","94.129.197.","182.0.237.", "175.176.92.","110.54.129.", "80.229.222.", "80.229.223."]
@@ -192,16 +191,12 @@ export async function registerRoutes(fastify, opts, next) {
         else {
             //try parsing the user agent when unknown to determine if web or app
             try {
-                try {
-                    if(request.body && request.body.options && (request.body.options.web == null || request.body.options.web == undefined)) {
-                        let parseResult = deviceDetector.parse(request.headers['user-agent'])
-                        if(parseResult && parseResult.device && parseResult.device.type) {
-                            request.body.options.web = 'desktop' === parseResult.device.type;
-                        }
+                if(request.body && request.body.options && (request.body.options.web == null || request.body.options.web == undefined)) {
+                    //undefined (unknown or not parsed): 'web' stays unset and no return URL is set
+                    let isDesktop:boolean = isDesktopUserAgent(request.headers['user-agent']);
+                    if(typeof isDesktop === 'boolean') {
+                        request.body.options.web = isDesktop;
                     }
-                } catch(err) {
-                    console.log("failed to parse user agent");
-                    console.log(JSON.stringify(err));
                 }
 
                 let refererURL:string = request.headers.referer;
