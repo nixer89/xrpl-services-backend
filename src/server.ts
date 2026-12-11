@@ -381,19 +381,9 @@ const start = async () => {
 }
 
 async function cleanupTmpInfoTable() {
-  //console.log("cleaning up cleanupTmpInfoTable")
-  //get all temp info documents
-  let tmpInfoEntries:any[] = await mongo.getAllTempInfoForCleanup();
-  console.log("cleanup having entries: " + tmpInfoEntries.length);
-  for(let i = 0; i < tmpInfoEntries.length; i++) {
-  
-    let filter = {
-      applicationId: tmpInfoEntries[i].applicationId,
-      payloadId: tmpInfoEntries[i].payloadId,
-    }
-    //console.log("checking entry: " + JSON.stringify(tmpInfoEntries[i]));
-    await mongo.deleteTempInfo(filter);
-  }
+  //expired temp infos are deleted in one step, without loading them
+  let deleted:number = await mongo.deleteExpiredTempInfo();
+  console.log("cleanup TmpInfoTable: " + (deleted >= 0 ? "deleted " + deleted + " expired entries" : "failed"));
 }
 
 async function cleanupTrustlineTable() {

@@ -2,6 +2,7 @@ import { MongoClient, Collection } from 'mongodb';
 import { AllowedOrigins, ApplicationApiKeys, UserIdCollection, FrontendIdPayloadCollection, XummIdPayloadCollection, XrplAccountPayloadCollection, StatisticsCollection, TrustSetCollection, TransactionSevdeskCollection, EscrowPaymentCollection } from './util/types';
 
 import { getOwnValue } from './util/security';
+import { errorCode } from './util/logging';
 import * as config from './util/config';
 
 require('log-timestamp');
@@ -367,18 +368,20 @@ export class DB {
         }
     }
 
-    async getAllTempInfoForCleanup(): Promise<any[]> {
-        //console.log("[DB]: getAllTempInfo");
+    //deletes the temp infos which expired more than 5 minutes ago, in one step (no record is loaded into memory). Returns the number of deleted records, -1 on error
+    async deleteExpiredTempInfo(): Promise<number> {
         try {
             let expirationDate:Date = new Date();
 
             expirationDate.setMinutes(expirationDate.getMinutes()-5);
 
-            //"expires" is stored as ISO date string (see Xumm.storePayloadInfo), ISO strings can be compared as strings. Limited to keep memory usage low
-            return await this.tmpInfoTable.find({expires: {$lt: expirationDate.toISOString()}}).limit(5000).toArray();
+            //"expires" is stored as ISO date string (see Xumm.storePayloadInfo), ISO strings can be compared as strings
+            let result = await this.tmpInfoTable.deleteMany({expires: {$lt: expirationDate.toISOString()}});
+
+            return result && typeof result.deletedCount === 'number' ? result.deletedCount : 0;
         } catch(err) {
-            console.log("[DB]: error getAllTempInfo");
-            console.log(JSON.stringify(err));
+            console.log("[DB]: error deleteExpiredTempInfo. Code: " + errorCode(err));
+            return -1;
         }
     }
 
